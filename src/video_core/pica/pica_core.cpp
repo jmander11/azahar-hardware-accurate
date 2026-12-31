@@ -1077,7 +1077,21 @@ void PicaCore::SubmitImmediate(u32 value) {
     DrawImmediate();
 }
 
+static const bool strict_l4 = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_L4_VRAM");
+
+static void CheckUnit1L4(const TexturingRegs& regs, PAddr cursor) {
+    const PAddr addr = regs.texture1.GetPhysicalAddress();
+    if (regs.main_config.texture1_enable && regs.texture1_format == TexturingRegs::TextureFormat::I4 &&
+        addr >= Memory::VRAM_PADDR && addr < Memory::VRAM_PADDR_END) {
+        LOG_WARNING(HW_GPU, "STRICT_PICA_L4_VRAM unit=1 tex_pa={:#010x} cmd_cursor={:#010x}",
+                    addr, cursor);
+    }
+}
+
 void PicaCore::DrawImmediate() {
+    if (strict_l4) [[unlikely]] {
+        CheckUnit1L4(regs.internal.texturing, cmd_list.addr + 4 * cmd_list.current_index);
+    }
     // Compile the vertex shader.
     shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
 
@@ -1158,6 +1172,10 @@ void PicaCore::DrawArrays(bool is_indexed) {
     if (strict_attr_stride && regs.internal.pipeline.num_vertices != 0) {
         WarnAboutAttributeStrides(regs.internal.pipeline, cmd_list.addr + 4 * cmd_list.current_index,
                                   is_indexed);
+    }
+
+    if (strict_l4 && regs.internal.pipeline.num_vertices != 0) [[unlikely]] {
+        CheckUnit1L4(regs.internal.texturing, cmd_list.addr + 4 * cmd_list.current_index);
     }
 
     // Track vertex in the debug recorder.
