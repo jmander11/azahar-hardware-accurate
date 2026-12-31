@@ -1,5 +1,5 @@
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -9,11 +9,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <optional>
+#include "common/strict_diagnostics.h"
 
 namespace Pica::StrictExtent {
 
 inline bool Enabled() {
-    static const bool enabled = std::getenv("AZAHAR_STRICT_EXTENT") != nullptr;
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_EXTENT");
     return enabled;
 }
 

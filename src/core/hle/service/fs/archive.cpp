@@ -16,6 +16,7 @@
 #include "common/common_types.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
+#include "common/strict_diagnostics.h"
 #include "core/core.h"
 #include "core/file_sys/archive_backend.h"
 #include "core/file_sys/archive_extsavedata.h"
@@ -545,6 +546,10 @@ ArchiveManager::ArchiveManager(Core::System& system) : system(system) {
         } else {
             LOG_WARNING(Service_FS, "AZAHAR_STRICT_SD_OPEN_LIMIT: expected a positive decimal u32");
         }
+    }
+    if (!sd_file_budget && Common::StrictFlag("AZAHAR_STRICT_ALL")) {
+        // Deliberately configurable: the observed application headroom depends on other users.
+        sd_file_budget = std::make_shared<SDFileBudget>(20);
     }
     RegisterArchiveTypes();
 }

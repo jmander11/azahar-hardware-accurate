@@ -1,5 +1,5 @@
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -8,11 +8,12 @@
 #include <cstdlib>
 #include <optional>
 #include "common/common_types.h"
+#include "common/strict_diagnostics.h"
 
 namespace Memory::StrictUnmapped {
 
 inline bool Enabled() {
-    static const bool enabled = std::getenv("AZAHAR_STRICT_UNMAPPED") != nullptr;
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_UNMAPPED");
     return enabled;
 }
 

@@ -50,7 +50,7 @@ namespace Memory {
 // Diagnostic, not guest exception emulation. Check full page-rounded CodeSet
 // segments after loader relocation. Abort before CPU/HLE writes, including STREX.
 static void StrictWriteCheck(const Kernel::Process& process, u32 pc, u32 addr, size_t size) {
-    static const bool enabled = std::getenv("AZAHAR_STRICT_WRITE") != nullptr;
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_WRITE");
     if (!enabled || !size || !process.codeset || process.status != Kernel::ProcessStatus::Running) return;
     const auto& cs = *process.codeset;
     for (const auto* seg : {&cs.CodeSegment(), &cs.RODataSegment()}) {

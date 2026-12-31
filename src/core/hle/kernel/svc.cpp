@@ -5,11 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdlib>
-#include <string_view>
 #include <fmt/format.h>
 #include "common/archives.h"
 #include "common/logging/log.h"
+#include "common/strict_diagnostics.h"
 #include "common/microprofile.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
@@ -2452,10 +2451,7 @@ const SVC::FunctionDef* SVC::GetSVCInfo(u32 func_num) {
 MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));
 
 static bool StrictPmuEnabled() {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("AZAHAR_STRICT_PMU");
-        return setting && std::string_view{setting} == "1";
-    }();
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PMU");
     return enabled;
 }
 

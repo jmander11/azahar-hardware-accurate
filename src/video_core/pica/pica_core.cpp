@@ -305,7 +305,8 @@ static void CheckCommandSegment(Memory::MemorySystem& memory, PAddr list, u32 si
                                 const u8* head) {
     if ((list % 8) != 0 || (size % 16) != 0 || size == 0 || !head ||
         u64{list} + size > (u64{1} << 32) ||
-        memory.GetPhysicalPointer(list + size - 1) != head + size - 1) {
+        reinterpret_cast<std::uintptr_t>(memory.GetPhysicalPointer(list + size - 1)) !=
+            reinterpret_cast<std::uintptr_t>(head) + size - 1) {
         LOG_CRITICAL(HW_GPU, "STRICT_PICA_CMDLIST shape list_pa={:#010x} size={}", list, size);
         std::abort();
     }
@@ -1222,8 +1223,10 @@ static void CheckVertexProgram(const ShaderSetup& setup, const ShaderUnit& unit,
     u32 slot = 0;
     for (u32 reg = 0; reg < trace.output_writes.size(); ++reg) {
         const bool mapped = (mask & (1u << reg)) != 0;
-        const u32 map = mapped && slot < total ? regs.rasterizer.vs_output_attributes[slot].raw :
-                                                0x1f1f1f1f;
+        const u32 map = mapped && slot < total &&
+                                slot < std::size(regs.rasterizer.vs_output_attributes)
+                            ? regs.rasterizer.vs_output_attributes[slot].raw
+                            : 0x1f1f1f1f;
         slot += mapped;
         for (u32 lane = 0; lane < 4; ++lane) {
             const bool mapped_lane = ((map >> (8 * lane)) & 31) != 31;
@@ -1530,7 +1533,8 @@ void PicaCore::LoadVertices(bool is_indexed) {
     geometry_pipeline.Setup(shader_engine.get());
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
-    if (pipeline.use_gs == PipelineRegs::UseGS::No && !debug_context) {
+    if (pipeline.use_gs == PipelineRegs::UseGS::No && !debug_context && !strict_finite &&
+        !strict_mova && !strict_outmap) {
         LoadVerticesBatched(loader, base_address, index_address_8, index_u16, is_indexed);
         return;
     }

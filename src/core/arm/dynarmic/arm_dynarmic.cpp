@@ -187,8 +187,10 @@ void PreCodeTranslationHook(bool is_thumb, VAddr pc, Dynarmic::A32::IREmitter& i
     if (Memory::StrictUnmapped::Enabled()) {
         ir.CallHostFunction(&SetStrictMemoryPC, ir.Imm64(pc));
     }
-    if (!std::getenv("AZAHAR_STRICT_ALIGN"))
+    static const bool strict_align = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_ALIGN");
+    if (!strict_align) {
         return;
+    }
     const auto code = MemoryReadCode(pc);
     if (!code)
         return;
@@ -524,7 +526,8 @@ void ARM_Dynarmic::ServeBreak([[maybe_unused]] int signal) {
 std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     Dynarmic::A32::UserConfig config;
     config.callbacks = cb.get();
-    if (current_page_table && !std::getenv("AZAHAR_STRICT_WRITE") &&
+    static const bool strict_write = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_WRITE");
+    if (current_page_table && !strict_write &&
         !Memory::strict_cache_enabled && !Memory::StrictUnmapped::Enabled()) {
         config.page_table = &current_page_table->GetPointerArray();
     }
