@@ -8,6 +8,7 @@
 #include <future>
 #include <thread>
 #include <lodepng.h>
+#include <cstdlib>
 #include "common/logging/log.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -19,6 +20,7 @@
 #include "core/rpc/rpc_server.h"
 #include "core/savestate.h"
 #include "video_core/gpu.h"
+#include "video_core/pica/pica_core.h"
 #include "video_core/renderer_base.h"
 
 namespace Core::RPC {
@@ -193,7 +195,16 @@ void RPCServer::HandleTakeScreenshot(std::unique_ptr<Packet> packet, u32 res_sca
         res_scale = renderer.GetResolutionScaleFactor();
     }
     const bool is_secondary = True(flags & ScreenshotFlags::SecondaryWindow);
-    const auto layout = Layout::FrameLayoutFromResolutionScale(res_scale, is_secondary);
+    auto layout = Layout::FrameLayoutFromResolutionScale(res_scale, is_secondary);
+    if (std::getenv("AZAHAR_WIDE_CAPTURE") && !is_secondary &&
+        system.GPU().PicaCore().regs.framebuffer_config[0].height == 800) {
+        // Native full-width top, unchanged bottom, no horizontal resampling.
+        layout.width = 800 * res_scale;
+        layout.height = 480 * res_scale;
+        layout.top_screen = {0, 0, 800 * res_scale, 240 * res_scale};
+        layout.bottom_screen = {240 * res_scale, 240 * res_scale,
+                                560 * res_scale, 480 * res_scale};
+    }
 
     struct CaptureState {
         std::vector<u8> pixels;

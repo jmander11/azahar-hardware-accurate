@@ -11,6 +11,7 @@
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
+#include <cstdlib>
 #include "video_core/gpu.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_impl.h"
@@ -357,6 +358,11 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
 
     framebuffer.stride = info.stride;
     framebuffer.format = (framebuffer.format & 0xFFFF0000) | (info.format & 0xFFFF);
+    // Tool-only opt-in: LCD bit 6 disables wide mode, bit 5 selects stereo.
+    // Keep the 240-row portrait pitch; wide mode has 800 portrait rows.
+    if (screen_id == 0 && std::getenv("AZAHAR_WIDE_CAPTURE")) {
+        framebuffer.height.Assign((info.format & (0x40 | 0x20)) ? 400 : 800);
+    }
     framebuffer.active_fb = info.shown_fb & 0xFF;
 
     // Notify debugger about the buffer swap.
