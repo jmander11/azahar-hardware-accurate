@@ -26,6 +26,7 @@
 #include "video_core/renderer_software/sw_blitter.h"
 #include "video_core/right_eye_disabler.h"
 #include "video_core/video_core.h"
+#include "video_core/strict_transfers.h"
 #include "video_core/texture_trace.h"
 
 namespace VideoCore {
@@ -695,6 +696,27 @@ void GPU::MemoryTransfer() {
     }
 
     MICROPROFILE_SCOPE(GPU_DisplayTransfer);
+    if (StrictTransfers::Enabled()) [[unlikely]] {
+        const char* reason = nullptr;
+        if (config.is_texture_copy) {
+            reason = StrictTransfers::NoTextureCompletion(config.texture_copy.size,
+                                                         config.texture_copy.input_size,
+                                                         config.texture_copy.output_size,
+                                                         config.flags);
+        } else if (StrictTransfers::NoDisplayCompletion(config.flags)) {
+            reason = "display-format-pair";
+        }
+        if (reason) {
+            LOG_WARNING(HW_GPU,
+                        "STRICT_TRANSFERS no-PPF {} src={:#x} dst={:#x} flags={:#x} "
+                        "input={:#x} output={:#x} texture={:#x}/{:#x}/{:#x}",
+                        reason, config.GetPhysicalInputAddress(), config.GetPhysicalOutputAddress(),
+                        config.flags, config.input_size, config.output_size, config.texture_copy.size,
+                        config.texture_copy.input_size, config.texture_copy.output_size);
+            // No blit, completion interrupt, or trigger retirement.
+            return;
+        }
+    }
     if (auto* manifest = CommandCaptureManifest()) {
         if (std::fprintf(manifest,
             "{\"kind\":\"transfer\",\"src\":%u,\"dst\":%u,\"flags\":%u,"
