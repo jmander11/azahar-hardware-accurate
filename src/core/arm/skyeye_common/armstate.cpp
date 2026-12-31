@@ -13,6 +13,7 @@
 #include "core/gdbstub/gdbstub.h"
 #endif
 #include "core/memory.h"
+#include "core/strict_unmapped.h"
 
 #ifndef SIGTRAP
 constexpr u32 SIGTRAP = 5;
@@ -191,11 +192,19 @@ void ARMul_State::ResetMPCoreCP15Registers() {
     CP15[CP15_TLB_DEBUG_CONTROL] = 0x00000000;
 }
 
+static void CheckAccess(const ARMul_State& cpu, u32 address, size_t size, const char* access) {
+    if (Memory::StrictUnmapped::Enabled()) [[unlikely]] {
+        cpu.memory.CheckStrictCpuAccess(address, size, cpu.Reg[15], access, true);
+    }
+}
+
 u8 ARMul_State::ReadMemory8(u32 address) const {
+    CheckAccess(*this, address, 1, "read");
     return memory.Read8(address);
 }
 
 u16 ARMul_State::ReadMemory16(u32 address) const {
+    CheckAccess(*this, address, 2, "read");
     u16 data = memory.Read16(address);
 
     if (InBigEndianMode())
@@ -205,6 +214,7 @@ u16 ARMul_State::ReadMemory16(u32 address) const {
 }
 
 u32 ARMul_State::ReadMemory32(u32 address) const {
+    CheckAccess(*this, address, 4, "read");
     u32 data = memory.Read32(address);
 
     if (InBigEndianMode())
@@ -214,6 +224,7 @@ u32 ARMul_State::ReadMemory32(u32 address) const {
 }
 
 u64 ARMul_State::ReadMemory64(u32 address) const {
+    CheckAccess(*this, address, 8, "read");
     u64 data = memory.Read64(address);
 
     if (InBigEndianMode())
@@ -223,10 +234,12 @@ u64 ARMul_State::ReadMemory64(u32 address) const {
 }
 
 void ARMul_State::WriteMemory8(u32 address, u8 data) {
+    CheckAccess(*this, address, 1, "write");
     memory.Write8(address, data);
 }
 
 void ARMul_State::WriteMemory16(u32 address, u16 data) {
+    CheckAccess(*this, address, 2, "write");
     if (InBigEndianMode())
         data = Common::swap16(data);
 
@@ -234,6 +247,7 @@ void ARMul_State::WriteMemory16(u32 address, u16 data) {
 }
 
 void ARMul_State::WriteMemory32(u32 address, u32 data) {
+    CheckAccess(*this, address, 4, "write");
     if (InBigEndianMode())
         data = Common::swap32(data);
 
@@ -241,6 +255,7 @@ void ARMul_State::WriteMemory32(u32 address, u32 data) {
 }
 
 void ARMul_State::WriteMemory64(u32 address, u64 data) {
+    CheckAccess(*this, address, 8, "write");
     if (InBigEndianMode())
         data = Common::swap64(data);
 

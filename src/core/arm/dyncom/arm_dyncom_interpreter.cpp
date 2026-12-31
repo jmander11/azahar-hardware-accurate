@@ -28,6 +28,7 @@
 #endif
 #include "core/hle/kernel/svc.h"
 #include "core/memory.h"
+#include "core/strict_unmapped.h"
 
 #define RM BITS(sht_oper, 0, 3)
 #define RS BITS(sht_oper, 8, 11)
@@ -1644,6 +1645,11 @@ DISPATCH: {
         cpu->Reg[15] &= 0xfffffffe;
     else
         cpu->Reg[15] &= 0xfffffffc;
+
+    if (Memory::StrictUnmapped::Enabled()) [[unlikely]] {
+        const VAddr pc = cpu->Reg[15];
+        cpu->memory.CheckStrictCpuAccess(pc, cpu->TFlag ? 2 : 4, pc, "execute");
+    }
 
     // Find the cached instruction cream, otherwise translate it...
     auto itr = cpu->instruction_cache.find(cpu->Reg[15]);

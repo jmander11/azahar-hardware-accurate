@@ -672,6 +672,12 @@ public:
     /// Determines if the given VAddr is valid for the specified process.
     bool IsValidVirtualAddress(const Kernel::Process& process, VAddr vaddr);
 
+    /// Diagnostic CPU access only, not HLE pointer validation or an execute-permissions check.
+    std::optional<VAddr> FirstUnmappedCpuByte(VAddr address, size_t size,
+                                             bool allow_luma_alias = false) const;
+    void CheckStrictCpuAccess(VAddr address, size_t size, VAddr pc, const char* access,
+                              bool allow_luma_alias = false) const;
+
     /// Returns true if the address refers to a valid memory region
     bool IsValidPhysicalAddress(PAddr paddr);
 

@@ -27,6 +27,7 @@
 #endif
 #include "core/hle/kernel/svc.h"
 #include "core/memory.h"
+#include "core/strict_unmapped.h"
 
 #ifndef SIGILL
 constexpr u32 SIGILL = 4;
@@ -38,6 +39,13 @@ constexpr u32 SIGTRAP = 5;
 
 namespace Core {
 
+// A JIT callback can see a stale R15 (the start of a translated block).
+// Capture the executing instruction's PC, not the translator's fetch PC.
+static thread_local VAddr strict_memory_pc;
+static void SetStrictMemoryPC(u64 pc) {
+    strict_memory_pc = static_cast<VAddr>(pc);
+}
+
 class DynarmicUserCallbacks final : public Dynarmic::A32::UserCallbacks {
 public:
     explicit DynarmicUserCallbacks(ARM_Dynarmic& parent)
@@ -45,45 +53,67 @@ public:
     ~DynarmicUserCallbacks() = default;
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
+        // Translation can look ahead; only an executed NoExecuteFault is fatal.
+        if (Memory::StrictUnmapped::Enabled() && memory.FirstUnmappedCpuByte(vaddr, 4)) {
+            return std::nullopt;
+        }
         return memory.Read32OrNullopt(vaddr);
     }
 
+    void CheckAccess(VAddr vaddr, size_t size, const char* access, bool allow_alias = true) {
+        if (Memory::StrictUnmapped::Enabled()) [[unlikely]] {
+            memory.CheckStrictCpuAccess(vaddr, size, strict_memory_pc, access, allow_alias);
+        }
+    }
+
     std::uint8_t MemoryRead8(VAddr vaddr) override {
+        CheckAccess(vaddr, 1, "read");
         return memory.Read8(vaddr);
     }
     std::uint16_t MemoryRead16(VAddr vaddr) override {
+        CheckAccess(vaddr, 2, "read");
         return memory.Read16(vaddr);
     }
     std::uint32_t MemoryRead32(VAddr vaddr) override {
+        CheckAccess(vaddr, 4, "read");
         return memory.Read32(vaddr);
     }
     std::uint64_t MemoryRead64(VAddr vaddr) override {
+        CheckAccess(vaddr, 8, "read");
         return memory.Read64(vaddr);
     }
 
     void MemoryWrite8(VAddr vaddr, std::uint8_t value) override {
+        CheckAccess(vaddr, 1, "write");
         memory.Write8(vaddr, value);
     }
     void MemoryWrite16(VAddr vaddr, std::uint16_t value) override {
+        CheckAccess(vaddr, 2, "write");
         memory.Write16(vaddr, value);
     }
     void MemoryWrite32(VAddr vaddr, std::uint32_t value) override {
+        CheckAccess(vaddr, 4, "write");
         memory.Write32(vaddr, value);
     }
     void MemoryWrite64(VAddr vaddr, std::uint64_t value) override {
+        CheckAccess(vaddr, 8, "write");
         memory.Write64(vaddr, value);
     }
 
     bool MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) override {
+        CheckAccess(vaddr, 1, "write-exclusive", false);
         return memory.WriteExclusive8(vaddr, value, expected);
     }
     bool MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) override {
+        CheckAccess(vaddr, 2, "write-exclusive", false);
         return memory.WriteExclusive16(vaddr, value, expected);
     }
     bool MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) override {
+        CheckAccess(vaddr, 4, "write-exclusive", false);
         return memory.WriteExclusive32(vaddr, value, expected);
     }
     bool MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) override {
+        CheckAccess(vaddr, 8, "write-exclusive", false);
         return memory.WriteExclusive64(vaddr, value, expected);
     }
 
@@ -153,6 +183,9 @@ static void StrictAlignCheck(u64 address, u64 location, u64 cpsr64) {
 }
 
 void PreCodeTranslationHook(bool is_thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
+    if (Memory::StrictUnmapped::Enabled()) {
+        ir.CallHostFunction(&SetStrictMemoryPC, ir.Imm64(pc));
+    }
     if (!std::getenv("AZAHAR_STRICT_ALIGN"))
         return;
     const auto code = MemoryReadCode(pc);
@@ -212,6 +245,12 @@ void PreCodeTranslationHook(bool is_thumb, VAddr pc, Dynarmic::A32::IREmitter& i
     }
 
     void ExceptionRaised(VAddr pc, Dynarmic::A32::Exception exception) override {
+        if (exception == Dynarmic::A32::Exception::NoExecuteFault &&
+            Memory::StrictUnmapped::Enabled()) {
+            const size_t size = (parent.GetCPSR() & (1 << 5)) ? 2 : 4;
+            const auto missing = memory.FirstUnmappedCpuByte(pc, size);
+            Memory::StrictUnmapped::Fault("execute", pc, missing.value_or(pc), size);
+        }
         switch (exception) {
         case Dynarmic::A32::Exception::UndefinedInstruction:
         case Dynarmic::A32::Exception::UnpredictableInstruction:
@@ -484,8 +523,9 @@ void ARM_Dynarmic::ServeBreak([[maybe_unused]] int signal) {
 std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     Dynarmic::A32::UserConfig config;
     config.callbacks = cb.get();
-    if (current_page_table) {
-        if (!std::getenv("AZAHAR_STRICT_WRITE")) config.page_table = &current_page_table->GetPointerArray();
+    if (current_page_table && !std::getenv("AZAHAR_STRICT_WRITE") &&
+        !Memory::StrictUnmapped::Enabled()) {
+        config.page_table = &current_page_table->GetPointerArray();
     }
     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
     config.define_unpredictable_behaviour = true;

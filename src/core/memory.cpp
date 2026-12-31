@@ -28,6 +28,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
+#include "core/strict_unmapped.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
 
@@ -205,6 +206,9 @@ public:
 
             switch (page_table.attributes[page_index]) {
             case PageType::Unmapped: {
+                if (StrictUnmapped::Enabled()) {
+                    StrictUnmapped::Warn("host-read-block", GetPC(), current_vaddr, copy_amount);
+                }
                 LOG_ERROR(
                     HW_Memory,
                     "unmapped ReadBlock @ 0x{:08X} (start address = 0x{:08X}, size = {}) at PC "
@@ -265,6 +269,9 @@ public:
 
             switch (page_table.attributes[page_index]) {
             case PageType::Unmapped: {
+                if (StrictUnmapped::Enabled()) {
+                    StrictUnmapped::Warn("host-write-block", GetPC(), current_vaddr, copy_amount);
+                }
                 LOG_ERROR(
                     HW_Memory,
                     "unmapped WriteBlock @ 0x{:08X} (start address = 0x{:08X}, size = {}) at PC "
@@ -589,6 +596,9 @@ void MemorySystem::UnregisterPageTable(std::shared_ptr<PageTable> page_table) {
 
 template <typename T>
 void MemorySystem::UnmappedAccess(const VAddr vaddr, const T value, bool read) {
+    if (StrictUnmapped::Enabled()) {
+        StrictUnmapped::Warn(read ? "host-read" : "host-write", impl->GetPC(), vaddr, sizeof(T));
+    }
     const std::string mode = (read ? "Read" : "Write");
     const std::string value_str = read ? std::string("") : fmt::format(" 0x{:08X}", value);
     const std::string message = fmt::format("unmapped {}{}{} @ 0x{:08X} at PC 0x{:08X}", mode,
@@ -860,6 +870,29 @@ bool MemorySystem::IsValidVirtualAddress(const Kernel::Process& process, const V
     return false;
 }
 
+std::optional<VAddr> MemorySystem::FirstUnmappedCpuByte(VAddr address, size_t size,
+                                                       bool allow_luma_alias) const {
+    const auto& table = impl->current_page_table;
+    return StrictUnmapped::FirstMissing(address, size, [&](VAddr byte) {
+        if (table && table->attributes[byte >> CITRA_PAGE_BITS] != PageType::Unmapped) {
+            return true;
+        }
+        // Match the explicit Luma physical aliases used by scalar data accesses;
+        // these are not CPU instruction pages or exclusive-store targets.
+        const PAddr physical = byte & 0x7fffffff;
+        return allow_luma_alias && (byte & 0x80000000) &&
+               ((physical >= FCRAM_PADDR && physical < FCRAM_PADDR + FCRAM_N3DS_SIZE) ||
+                ((physical & 0xf0000000) == 0x10000000 && physical >= IO_AREA_PADDR));
+    });
+}
+
+void MemorySystem::CheckStrictCpuAccess(VAddr address, size_t size, VAddr pc, const char* access,
+                                        bool allow_luma_alias) const {
+    if (const auto missing = FirstUnmappedCpuByte(address, size, allow_luma_alias)) {
+        StrictUnmapped::Fault(access, pc, *missing, size);
+    }
+}
+
 bool MemorySystem::IsValidPhysicalAddress(const PAddr paddr) {
     return GetPhysicalRef(paddr);
 }
@@ -877,6 +910,9 @@ u8* MemorySystem::GetPointer(const VAddr vaddr) {
         return GetPointerForRasterizerCache(vaddr);
     }
 
+    if (StrictUnmapped::Enabled()) {
+        StrictUnmapped::Warn("host-get-pointer", impl->GetPC(), vaddr, 1);
+    }
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x} at PC 0x{:08X}", vaddr, impl->GetPC());
     return nullptr;
 }
@@ -894,6 +930,9 @@ const u8* MemorySystem::GetPointer(const VAddr vaddr) const {
         return GetPointerForRasterizerCache(vaddr);
     }
 
+    if (StrictUnmapped::Enabled()) {
+        StrictUnmapped::Warn("host-get-pointer", impl->GetPC(), vaddr, 1);
+    }
     LOG_ERROR(HW_Memory, "unknown GetPointer @ 0x{:08x}", vaddr);
     return nullptr;
 }
@@ -1192,6 +1231,9 @@ void MemorySystem::ZeroBlock(const Kernel::Process& process, const VAddr dest_ad
 
         switch (page_table.attributes[page_index]) {
         case PageType::Unmapped: {
+            if (StrictUnmapped::Enabled()) {
+                StrictUnmapped::Warn("host-zero-block", impl->GetPC(), current_vaddr, copy_amount);
+            }
             LOG_ERROR(HW_Memory,
                       "unmapped ZeroBlock @ 0x{:08X} (start address = 0x{:08X}, size = {}) at PC "
                       "0x{:08X}",
@@ -1251,6 +1293,9 @@ void MemorySystem::CopyBlock(const Kernel::Process& dest_process,
 
         switch (page_table.attributes[page_index]) {
         case PageType::Unmapped: {
+            if (StrictUnmapped::Enabled()) {
+                StrictUnmapped::Warn("host-copy-source", impl->GetPC(), current_vaddr, copy_amount);
+            }
             LOG_ERROR(HW_Memory,
                       "unmapped CopyBlock @ 0x{:08X} (start address = 0x{:08X}, size = {}) at PC "
                       "0x{:08X}",
