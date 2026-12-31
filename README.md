@@ -9,6 +9,10 @@ Without the variables below it behaves like the release. Development branch: `ha
 | `AZAHAR_STRICT_ALIGN_COVERAGE=FILE` | Also record which such instructions ran (code below 4 MiB) |
 | `AZAHAR_STRICT_WRITE=1` | Abort when a process writes its own code or read-only data |
 | `AZAHAR_WIDE_CAPTURE=1` | 800 pixel wide top screen in RPC screenshots |
+| `AZAHAR_BOOT_CAPTURE=DIR` | Save the first LCD frames (RGB8 framebuffers only) |
+| `AZAHAR_COMMAND_CAPTURE=DIR` | Save GPU command lists and transfers for offline checking |
+| `AZAHAR_TEXTURE_TRACE=DIR` | Trace texture filter state for 8 frames once `DIR/arm` exists (800 wide mode) |
+| `AZAHAR_PIXEL_TRACE_OUT`, `_ARM`, `_SIZE`, `_POINTS` | Trace chosen pixels through one frame's draws (OpenGL) |
 
 Also fixes a crash on exit after a failed libusb init. The dynarmic change is on this repository's
 `dynarmic-hardware-accurate` branch, used as the submodule source.
