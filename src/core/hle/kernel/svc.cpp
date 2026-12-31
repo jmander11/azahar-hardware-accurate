@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <fmt/format.h>
 #include "common/archives.h"
 #include "common/logging/log.h"
@@ -2443,6 +2445,14 @@ const SVC::FunctionDef* SVC::GetSVCInfo(u32 func_num) {
 
 MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));
 
+static bool StrictPmuEnabled() {
+    static const bool enabled = [] {
+        const char* setting = std::getenv("AZAHAR_STRICT_PMU");
+        return setting && std::string_view{setting} == "1";
+    }();
+    return enabled;
+}
+
 void SVC::CallSVC(u32 immediate) {
     MICROPROFILE_SCOPE(Kernel_SVC);
     system.perf_stats->BeginSVCProcessing();
@@ -2459,6 +2469,14 @@ void SVC::CallSVC(u32 immediate) {
         if (info->func) {
             system.GetRunningCore().GetTimer().AddTicks(info->cycles);
             (this->*(info->func))();
+        } else if (immediate == 0x3E && StrictPmuEnabled()) {
+            // Generic unimplemented-SVC result documented by 3dbrew, not a claim that
+            // hardware stubs 0x3E. No emulated ARM11/SCU performance values are available.
+            constexpr u32 unimplemented = 0xF8C007F4;
+            LOG_WARNING(Kernel_SVC,
+                        "AZAHAR_STRICT_PMU: svc=0x3E pc=0x{:08X} op={} result=0x{:08X}",
+                        system.GetRunningCore().GetPC(), GetReg(1), unimplemented);
+            SetReg(0, unimplemented);
         } else {
             LOG_ERROR(Kernel_SVC, "unimplemented SVC function {:02X} {}(..)", info->id, info->name);
         }
