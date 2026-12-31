@@ -5,7 +5,7 @@ none of the checks changes execution. Development branch: `hardware-accurate`.
 
 | Environment variable | Effect |
 |---|---|
-| `AZAHAR_STRICT_ALL=1` | Enable the hardware checks below with their normal severity and an SD file budget of 20; does not drop 1024-wide primitives, inject lifecycle input, record coverage, fail performance counters, or escalate cache warnings |
+| `AZAHAR_STRICT_ALL=1` | Enable the hardware checks below with their normal severity and an SD file budget of 20; does not drop 1024-wide primitives, inject lifecycle input, record coverage, fail performance counters, or escalate cache warnings. Rendering can differ by a few pixels from a run without checks, repeatably and with no check reporting; keep separate reference pictures |
 | `AZAHAR_STRICT_ALIGN=1` | Abort on misaligned LDM/STM, LDRD/STRD, VFP, and word LDREX/STREX/SWP accesses. Covers the JIT only, not the interpreter, and checks `LDREXD`/`STREXD` for 4-byte rather than 8-byte alignment |
 | `AZAHAR_STRICT_ALIGN_COVERAGE=FILE` | Also record which such instructions ran (code below 4 MiB) |
 | `AZAHAR_STRICT_WRITE=1` | Abort when the CPU writes the process's own code or read-only data; debugger and loader writes are exempt |
@@ -27,7 +27,7 @@ none of the checks changes execution. Development branch: `hardware-accurate`.
 | `AZAHAR_STRICT_SD_OPEN_LIMIT=N` | Share a budget of N simultaneous raw SD file objects; FS opens at capacity return `0xD860466C`; not a measurement of the full FS module budget |
 | `AZAHAR_STRICT_PMU=1` | Report SVC 0x3E as unavailable with the generic unimplemented result; no fabricated performance counts. Real hardware implements it, so this is not part of `ALL` |
 | `AZAHAR_STRICT_APT_SCRIPT=close,open,home` | Explicitly inject lid/HOME notifications at the given emulated milliseconds after application enable; `0` omits an action. No real sleep or HOME Menu emulation |
-| `AZAHAR_WIDE_CAPTURE=1` | 800 pixel wide top screen in RPC screenshots |
+| `AZAHAR_WIDE_CAPTURE=1` | 800 pixel wide top screen in RPC screenshots. Without it, screenshots of 800-pixel-wide output are 400 wide |
 | `AZAHAR_BOOT_CAPTURE=DIR` | Save the first LCD frames (RGB8 framebuffers only) |
 | `AZAHAR_COMMAND_CAPTURE=DIR` | Save GPU command lists and transfers for offline checking |
 | `AZAHAR_TEXTURE_TRACE=DIR` | Trace texture filter state for 8 frames once `DIR/arm` exists (800 wide mode) |
