@@ -2,13 +2,13 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <cmath>
 #include "common/alignment.h"
-#include "common/strict_diagnostics.h"
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
-#include "common/strict_diagnostics.h"
 #include "common/scope_exit.h"
+#include "common/strict_diagnostics.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -410,6 +410,26 @@ static bool any_byte_match(u32 a, u32 b) {
            (((a >> 16) & 0xFF) == ((b >> 16) & 0xFF)) || (((a >> 24) & 0xFF) == ((b >> 24) & 0xFF));
 }
 
+static const bool strict_finite = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_FINITE");
+
+static void CheckFiniteVector(const Common::Vec4<f24>& v, const char* kind, u32 index,
+                              PAddr cursor) {
+    for (u32 lane = 0; lane < 4; ++lane) {
+        if (!std::isfinite(v[lane].ToFloat32())) {
+            LOG_WARNING(HW_GPU,
+                        "STRICT_PICA_FINITE {} index={} lane={} cmd_cursor={:#010x}",
+                        kind, index, lane, cursor);
+        }
+    }
+}
+
+static void CheckFiniteUniforms(const ShaderSetup& setup, const char* stage, u32 first, u32 count,
+                                PAddr cursor) {
+    for (u32 i = first; i < first + count; ++i) {
+        CheckFiniteVector(setup.uniforms.f[i], stage, i, cursor);
+    }
+}
+
 // Handle registers which our backend support batch writes.
 void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
     switch (id) {
@@ -429,7 +449,11 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
     case PICA_REG_INDEX(gs.uniform_setup.set_value[5]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[7]): {
-        gs_setup.WriteUniformFloatRegRange(regs.internal.gs, values, count);
+        const auto range = gs_setup.WriteUniformFloatRegRange(regs.internal.gs, values, count);
+        if (strict_finite && range) [[unlikely]] {
+            CheckFiniteUniforms(gs_setup, "GS uniform", range->first_index, range->count,
+                                cmd_list.addr + 4 * cmd_list.current_index);
+        }
         break;
     }
     case PICA_REG_INDEX(gs.program.set_word[0]):
@@ -475,6 +499,10 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
     case PICA_REG_INDEX(vs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[7]): {
         const auto range = vs_setup.WriteUniformFloatRegRange(regs.internal.vs, values, count);
+        if (strict_finite && range) [[unlikely]] {
+            CheckFiniteUniforms(vs_setup, "VS uniform", range->first_index, range->count,
+                                cmd_list.addr + 4 * cmd_list.current_index);
+        }
         if (range && !regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No) {
             for (u32 i = 0; i < range->count; ++i) {
@@ -700,7 +728,11 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(gs.uniform_setup.set_value[5]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(gs.uniform_setup.set_value[7]): {
-        gs_setup.WriteUniformFloatReg(regs.internal.gs, value);
+        const auto index = gs_setup.WriteUniformFloatReg(regs.internal.gs, value);
+        if (strict_finite && index) [[unlikely]] {
+            CheckFiniteUniforms(gs_setup, "GS uniform", *index, 1,
+                                cmd_list.addr + 4 * cmd_list.current_index);
+        }
         break;
     }
 
@@ -777,6 +809,10 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(vs.uniform_setup.set_value[6]):
     case PICA_REG_INDEX(vs.uniform_setup.set_value[7]): {
         const auto index = vs_setup.WriteUniformFloatReg(regs.internal.vs, value);
+        if (strict_finite && index) [[unlikely]] {
+            CheckFiniteUniforms(vs_setup, "VS uniform", *index, 1,
+                                cmd_list.addr + 4 * cmd_list.current_index);
+        }
         if (!regs.internal.pipeline.gs_unit_exclusive_configuration &&
             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No && index) {
             gs_setup.uniforms.f[index.value()] = vs_setup.uniforms.f[index.value()];
@@ -1060,6 +1096,12 @@ void PicaCore::SubmitImmediate(u32 value) {
 
     // Retrieve the attribute and place it in the default attribute buffer.
     const auto attribute = immediate.queue.Get();
+    if (strict_finite) [[unlikely]] {
+        const bool draw = setup.index == IMMEDIATE_MODE_INDEX;
+        CheckFiniteVector(attribute, draw ? "immediate input" : "fixed input",
+                          draw ? immediate.current_attribute : setup.index,
+                          cmd_list.addr + 4 * cmd_list.current_index);
+    }
     if (setup.index < IMMEDIATE_MODE_INDEX) {
         input_default_attributes[setup.index] = attribute;
         setup.index++;
@@ -1249,7 +1291,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                 regs.internal.pipeline.triangle_topology);
 
     // Attempt to use hardware vertex shaders if possible.
-    if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {
+    if (accelerate_draw && !strict_finite && rasterizer->AccelerateDrawBatch(is_indexed)) {
         return;
     }
 
@@ -1330,7 +1372,16 @@ void PicaCore::LoadVertices(bool is_indexed) {
         if (!vertex_cache_hit) {
             // Initialize data for the current vertex
             AttributeBuffer input;
+            if (strict_finite) [[unlikely]] {
+                input = {};
+            }
             loader.LoadVertex(base_address, index, vertex, input, input_default_attributes);
+            if (strict_finite) [[unlikely]] {
+                for (u32 attr = 0; attr <= regs.internal.vs.max_input_attribute_index; ++attr) {
+                    CheckFiniteVector(input[attr], "array input", attr,
+                                      cmd_list.addr + 4 * cmd_list.current_index);
+                }
+            }
 
             // Record vertex processing to the debugger.
             if (debug_context) {
