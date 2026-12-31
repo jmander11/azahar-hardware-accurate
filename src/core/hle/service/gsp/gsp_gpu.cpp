@@ -897,6 +897,14 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
 
     bool requires_delay = false;
     const bool strict = StrictGxQueue();
+    static const bool strict_ring = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_GX_RING");
+    if (strict_ring && command_buffer->number_commands.Value() > std::size(command_buffer->commands)) {
+        LOG_WARNING(Service_GSP,
+                    "STRICT_GX_RING TriggerCmdReqQueue thread={} shared_offset={:#x} pending={} "
+                    "capacity={}",
+                    thread_id_with_rights, 0x800 + thread_id_with_rights * sizeof(CommandBuffer),
+                    command_buffer->number_commands.Value(), std::size(command_buffer->commands));
+    }
     if (strict && !(command_buffer->should_stop.Value() & 1)) {
         command_buffer->status.Assign(command_buffer->status.Value() &
                                       ~CommandBuffer::STATUS_STOPPED);
