@@ -3,6 +3,8 @@
 // Refer to the LICENSE.txt file included.
 
 #include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <csignal>
 #include <cstring>
 #include <boost/serialization/array.hpp>
@@ -43,6 +45,23 @@ constexpr u32 SIGSEGV = 11;
 #endif
 
 namespace Memory {
+// Diagnostic, not guest exception emulation. Check full page-rounded CodeSet
+// segments after loader relocation. Abort before CPU/HLE writes, including STREX.
+static void StrictWriteCheck(const Kernel::Process& process, u32 pc, u32 addr, size_t size) {
+    static const bool enabled = std::getenv("AZAHAR_STRICT_WRITE") != nullptr;
+    if (!enabled || !size || !process.codeset || process.status != Kernel::ProcessStatus::Running) return;
+    const auto& cs = *process.codeset;
+    for (const auto* seg : {&cs.CodeSegment(), &cs.RODataSegment()}) {
+        const uint64_t lo = seg->addr, hi = lo + seg->size;
+        if (uint64_t(addr) < hi && uint64_t(addr) + size > lo) {
+            std::fprintf(stderr, "STRICT_WRITE FAULT pc=%08x address=%08x size=%zu segment=%08x..%08llx\n",
+                         pc, addr, size, seg->addr, (unsigned long long)hi);
+            std::fflush(stderr);
+            std::abort();
+        }
+    }
+}
+
 
 void PageTable::Clear() {
     pointers.raw.fill(nullptr);
@@ -233,6 +252,7 @@ public:
     template <bool UNSAFE>
     void WriteBlockImpl(const Kernel::Process& process, const VAddr dest_addr,
                         const void* src_buffer, const std::size_t size) {
+        StrictWriteCheck(process, GetPC(), dest_addr, size);
         auto& page_table = *process.vm_manager.page_table;
         std::size_t remaining_size = size;
         std::size_t page_index = dest_addr >> CITRA_PAGE_BITS;
@@ -687,6 +707,7 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
 template <typename T>
 void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
                          const T data) {
+    StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
     u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -764,6 +785,7 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
 
 template <typename T>
 bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
+    StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
     u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
 
     if (page_pointer) {

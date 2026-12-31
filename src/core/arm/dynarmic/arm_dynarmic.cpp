@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <csignal>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -484,7 +485,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     Dynarmic::A32::UserConfig config;
     config.callbacks = cb.get();
     if (current_page_table) {
-        config.page_table = &current_page_table->GetPointerArray();
+        if (!std::getenv("AZAHAR_STRICT_WRITE")) config.page_table = &current_page_table->GetPointerArray();
     }
     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
     config.define_unpredictable_behaviour = true;
