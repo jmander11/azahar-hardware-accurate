@@ -1,3 +1,22 @@
+# Azahar, hardware-strict fork
+
+Azahar 2126.2 with opt-in checks that stop on mistakes a real New 3DS faults on but the emulator accepts.
+Without the variables below it behaves like the release. Development branch: `hardware-accurate`.
+
+| Environment variable | Effect |
+|---|---|
+| `AZAHAR_STRICT_ALIGN=1` | Abort on misaligned LDM/STM, LDRD/STRD, VFP, and word LDREX/STREX/SWP accesses |
+| `AZAHAR_STRICT_ALIGN_COVERAGE=FILE` | Also record which such instructions ran (code below 4 MiB) |
+| `AZAHAR_STRICT_WRITE=1` | Abort when a process writes its own code or read-only data |
+| `AZAHAR_WIDE_CAPTURE=1` | 800 pixel wide top screen in RPC screenshots |
+
+Also fixes a crash on exit after a failed libusb init. The dynarmic change is on this repository's
+`dynarmic-hardware-accurate` branch, used as the submodule source.
+
+These changes were written with AI assistance. Upstream's AI policy restricts such code: do not submit it there.
+
+---
+
 ![Azahar Emulator](https://azahar-emu.org/resources/images/logo/azahar-name-and-logo.svg)
 
 ![Current Release](https://img.shields.io/github/v/release/azahar-emu/azahar?label=Current%20Release)
