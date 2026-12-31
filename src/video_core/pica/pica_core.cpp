@@ -7,6 +7,7 @@
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
+#include "common/strict_diagnostics.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -260,8 +261,28 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
  * On the other hand, if PICA debugging is enabled we should avoid optimizations
  * that would make debugging more complicated.
  */
+static const bool strict_cmdlist = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_CMDLIST");
+
+// A segment can tail-jump to another buffer. Only the end of the execution
+// chain must terminate; recorder fragments are not submissions.
+static void CheckCommandSegment(Memory::MemorySystem& memory, PAddr list, u32 size,
+                                const u8* head) {
+    if ((list % 8) != 0 || (size % 16) != 0 || size == 0 || !head ||
+        u64{list} + size > (u64{1} << 32) ||
+        memory.GetPhysicalPointer(list + size - 1) != head + size - 1) {
+        LOG_CRITICAL(HW_GPU, "STRICT_PICA_CMDLIST shape list_pa={:#010x} size={}", list, size);
+        std::abort();
+    }
+    if ((list % 16) != 0) {
+        LOG_WARNING(HW_GPU, "STRICT_PICA_CMDLIST base not 16-byte aligned list_pa={:#010x}", list);
+    }
+}
+
 void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
     const u8* head = memory.GetPhysicalPointer(list);
+    if (strict_cmdlist) [[unlikely]] {
+        CheckCommandSegment(memory, list, size, head);
+    }
     cmd_list.Reset(list, head, size);
 
     bool stop_requested = false;
@@ -328,6 +349,16 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
 
         skip_fast_path = false;
 
+        if (strict_cmdlist) [[unlikely]] {
+            const u32 left = cmd_list.length - cmd_list.current_index;
+            if (left < 2 ||
+                CommandHeader{cmd_list.head[cmd_list.current_index + 1]}.extra_data_length > left - 2) {
+                LOG_CRITICAL(HW_GPU, "STRICT_PICA_CMDLIST truncated packet command_pa={:#010x}",
+                             cmd_list.addr + 4 * cmd_list.current_index);
+                std::abort();
+            }
+        }
+
         // Read the header and the value to write.
         const u32 value = cmd_list.head[cmd_list.current_index++];
         const CommandHeader header{cmd_list.head[cmd_list.current_index++]};
@@ -366,6 +397,11 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
                                            stop_requested);
             }
         }
+    }
+    if (strict_cmdlist && !stop_requested && regs.internal.irq_autostop) [[unlikely]] {
+        LOG_WARNING(HW_GPU,
+                    "STRICT_PICA_CMDLIST no effective FINALIZE start_pa={:#010x} end_pa={:#010x}",
+                    list, cmd_list.addr + 4 * cmd_list.current_index);
     }
 }
 
@@ -624,6 +660,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
         const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
         const u8* head = memory.GetPhysicalPointer(addr);
+        if (strict_cmdlist) [[unlikely]] {
+            CheckCommandSegment(memory, addr, size, head);
+        }
         cmd_list.Reset(addr, head, size);
         break;
     }

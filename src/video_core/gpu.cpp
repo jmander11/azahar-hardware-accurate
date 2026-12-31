@@ -8,6 +8,7 @@
 #include "common/archives.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
+#include "common/strict_diagnostics.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
@@ -198,6 +199,13 @@ Result GPU::Execute(const Service::GSP::Command& command) {
     case CommandId::SubmitCmdList: {
         auto& params = command.submit_gpu_cmdlist;
         auto& cmdbuffer = regs.internal.pipeline.command_buffer;
+        static const bool strict_cmdlist =
+            Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_CMDLIST");
+        if (strict_cmdlist && ((params.address % 8) != 0 || (params.size % 16) != 0)) [[unlikely]] {
+            LOG_CRITICAL(HW_GPU, "STRICT_PICA_CMDLIST GX submit va={:#010x} size={}",
+                         params.address, params.size);
+            std::abort();
+        }
 
         // Write to the command buffer GPU registers.
         // The GSP module uses address 0 when the buffer is not in GPU visible memory.
