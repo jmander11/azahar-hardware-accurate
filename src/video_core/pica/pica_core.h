@@ -499,7 +499,7 @@ private:
     GeometryPipeline geometry_pipeline;
     PrimitiveAssembler primitive_assembler;
     OutputVertexMap output_map;
-    CommandList cmd_list;
+    CommandList cmd_list{};
     std::unique_ptr<ShaderEngine> shader_engine;
 };
 

@@ -14,11 +14,12 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
-#include "video_core/texture_trace.h"
+#include "video_core/pica/strict_extent.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 #include "video_core/shader/shader_interpreter.h"
+#include "video_core/texture_trace.h"
 
 namespace Pica {
 
@@ -72,6 +73,12 @@ union CommandHeader {
 };
 static_assert(sizeof(CommandHeader) == sizeof(u32), "CommandHeader has incorrect size!");
 
+static StrictExtent::Viewport ExtentViewport(const RasterizerRegs& regs) {
+    return {f24::FromRaw(regs.viewport_size_x).ToFloat32(),
+            f24::FromRaw(regs.viewport_size_y).ToFloat32(), static_cast<float>(regs.viewport_corner.x),
+            static_cast<float>(regs.viewport_corner.y)};
+}
+
 PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> debug_context_)
     : memory{memory_}, debug_context{std::move(debug_context_)},
       geometry_pipeline{regs.internal, gs_unit, gs_setup},
@@ -79,16 +86,42 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
     InitializeRegs();
     dirty_regs.SetAllDirty();
 
-    const auto submit_vertex = [this](const AttributeBuffer& buffer) {
-        const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
-                                         const OutputVertex& v2) {
-            rasterizer->AddTriangle(v0, v1, v2);
+    const auto set_vertex_handlers = [this]<bool strict>() {
+        const auto submit_vertex = [this](const AttributeBuffer& buffer) {
+            const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
+                                             const OutputVertex& v2) {
+                if constexpr (strict) {
+                    const auto& r = regs.internal.rasterizer;
+                    const auto vp = ExtentViewport(r);
+                    if (vp.MayReachLimit()) {
+                        const auto position = [](const Common::Vec4<f24>& v) {
+                            return StrictExtent::Position{v.x.ToFloat32(), v.y.ToFloat32(),
+                                                          v.z.ToFloat32(), v.w.ToFloat32()};
+                        };
+                        const auto clip = position(r.GetClipCoef());
+                        const auto hit = StrictExtent::FindLimitVertex(
+                            vp, {position(v0.pos), position(v1.pos), position(v2.pos)},
+                            r.clip_enable ? &clip : nullptr);
+                        if (hit) {
+                            LOG_WARNING(HW_GPU,
+                                        "STRICT_EXTENT drop window=({:.5f},{:.5f}) PICA list={:#x} cursor_word={:#x}",
+                                        (*hit)[0], (*hit)[1], cmd_list.addr, cmd_list.current_index);
+                            return;
+                        }
+                    }
+                }
+                rasterizer->AddTriangle(v0, v1, v2);
+            };
+            primitive_assembler.SubmitVertex(output_map.Make(buffer), add_triangle);
         };
-        primitive_assembler.SubmitVertex(output_map.Make(buffer), add_triangle);
+        gs_unit.SetVertexHandlers(submit_vertex, [this]() { primitive_assembler.SetWinding(); });
+        geometry_pipeline.SetVertexHandler(submit_vertex);
     };
-
-    gs_unit.SetVertexHandlers(submit_vertex, [this]() { primitive_assembler.SetWinding(); });
-    geometry_pipeline.SetVertexHandler(submit_vertex);
+    if (StrictExtent::Enabled()) {
+        set_vertex_handlers.operator()<true>();
+    } else {
+        set_vertex_handlers.operator()<false>();
+    }
 
     primitive_assembler.Reconfigure(PipelineRegs::TriangleTopology::List);
 }
@@ -1309,6 +1342,11 @@ void PicaCore::DrawArrays(bool is_indexed) {
     }
 
     const bool accelerate_draw = [this] {
+        // Inspect shader output only when the viewport can reach the limit. The
+        // resulting triangles can still use the selected hardware rasterizer.
+        if (StrictExtent::Enabled() && ExtentViewport(regs.internal.rasterizer).MayReachLimit()) {
+            return false;
+        }
         // Geometry shaders cannot be accelerated due to register preservation.
         if (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
             return false;
