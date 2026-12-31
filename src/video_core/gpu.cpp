@@ -1,14 +1,10 @@
-#include "video_core/texture_trace.h"
-#include <cstdio>
-#include <cstdlib>
-#include <vector>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <cstdio>
+#include <string>
+#include <vector>
 #include "common/archives.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
@@ -28,6 +24,7 @@
 #include "video_core/renderer_software/sw_blitter.h"
 #include "video_core/right_eye_disabler.h"
 #include "video_core/video_core.h"
+#include "video_core/texture_trace.h"
 
 namespace VideoCore {
 

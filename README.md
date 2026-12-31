@@ -1,7 +1,7 @@
 # Azahar, hardware-strict fork
 
-Azahar 2126.2 with opt-in checks that stop on mistakes a real New 3DS faults on but the emulator accepts.
-Without the variables below it behaves like the release. Development branch: `hardware-accurate`.
+Azahar with opt-in checks that stop on mistakes a real New 3DS faults on but the emulator accepts.
+Without the variables below it behaves like upstream. Development branch: `hardware-accurate`.
 
 | Environment variable | Effect |
 |---|---|
@@ -14,7 +14,7 @@ Without the variables below it behaves like the release. Development branch: `ha
 | `AZAHAR_TEXTURE_TRACE=DIR` | Trace texture filter state for 8 frames once `DIR/arm` exists (800 wide mode) |
 | `AZAHAR_PIXEL_TRACE_OUT`, `_ARM`, `_SIZE`, `_POINTS` | Trace chosen pixels through one frame's draws (OpenGL) |
 
-Also fixes a crash on exit after a failed libusb init. The dynarmic change is on this repository's
+The dynarmic change is on this repository's
 `dynarmic-hardware-accurate` branch, used as the submodule source.
 
 These changes were written with AI assistance. Upstream's AI policy restricts such code: do not submit it there.
