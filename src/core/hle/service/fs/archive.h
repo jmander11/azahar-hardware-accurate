@@ -96,6 +96,8 @@ static_assert(std::is_trivially_copyable<ExtSaveDataInfo>(),
 using FileSys::ArchiveBackend;
 using FileSys::ArchiveFactory;
 
+struct SDFileBudget;
+
 class ArchiveManager {
 public:
     explicit ArchiveManager(Core::System& system);
@@ -128,7 +130,7 @@ public:
      */
     std::pair<ResultVal<std::shared_ptr<File>>, std::chrono::nanoseconds> OpenFileFromArchive(
         ArchiveHandle archive_handle, const FileSys::Path& path, FileSys::Mode mode,
-        u32 attributes);
+        u32 attributes, u16 command);
 
     /**
      * Delete a File from an Archive
@@ -342,6 +344,7 @@ private:
      * Savedata source
      */
     std::shared_ptr<FileSys::ArchiveSource_SDSaveData> sd_savedata_source;
+    std::shared_ptr<SDFileBudget> sd_file_budget;
 
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {

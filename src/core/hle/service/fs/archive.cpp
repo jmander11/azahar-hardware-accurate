@@ -3,7 +3,11 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cstddef>
+#include <cstdlib>
+#include <string_view>
 #include <memory>
 #include <system_error>
 #include <type_traits>
@@ -30,6 +34,23 @@
 #include "core/hle/service/fs/archive.h"
 
 namespace Service::FS {
+
+struct SDFileBudget {
+    explicit SDFileBudget(u32 limit_) : limit(limit_) {}
+    const u32 limit;
+    std::atomic<u32> occupied{0};
+};
+
+class SDFileSlot {
+public:
+    explicit SDFileSlot(std::shared_ptr<SDFileBudget> budget_) : budget(std::move(budget_)) {}
+    ~SDFileSlot() {
+        budget->occupied.fetch_sub(1, std::memory_order_relaxed);
+    }
+
+private:
+    std::shared_ptr<SDFileBudget> budget;
+};
 
 bool IsInstalledApplication(std::string_view path) {
     return path.rfind(FileUtil::GetUserPath(FileUtil::UserPath::NANDDir) + "title", 0) == 0 ||
@@ -110,19 +131,37 @@ Result ArchiveManager::RegisterArchiveType(std::unique_ptr<FileSys::ArchiveFacto
 
 std::pair<ResultVal<std::shared_ptr<File>>, std::chrono::nanoseconds>
 ArchiveManager::OpenFileFromArchive(ArchiveHandle archive_handle, const FileSys::Path& path,
-                                    const FileSys::Mode mode, u32 attributes) {
+                                    const FileSys::Mode mode, u32 attributes, u16 command) {
     ArchiveBackend* archive = GetArchive(archive_handle);
     if (archive == nullptr) {
         return std::make_pair(FileSys::ResultInvalidArchiveHandle, std::chrono::nanoseconds{0});
     }
 
     const std::chrono::nanoseconds open_timeout_ns{archive->GetOpenDelayNs()};
+    std::shared_ptr<SDFileSlot> slot;
+    if (sd_file_budget && dynamic_cast<FileSys::SDMCArchive*>(archive)) {
+        auto& budget = *sd_file_budget;
+        u32 used = budget.occupied.load(std::memory_order_relaxed);
+        do {
+            if (used >= budget.limit) {
+                constexpr Result exhausted{0xD860466C};
+                LOG_WARNING(Service_FS,
+                            "AZAHAR_STRICT_SD_OPEN_LIMIT: FS command=0x{:04X} archive=0x{:X} "
+                            "occupied={}/{} result=0x{:08X}",
+                            command, archive_handle, used, budget.limit, exhausted.raw);
+                return std::make_pair(exhausted, open_timeout_ns);
+            }
+        } while (!budget.occupied.compare_exchange_weak(used, used + 1,
+                                                        std::memory_order_relaxed));
+        slot = std::make_shared<SDFileSlot>(sd_file_budget);
+    }
     auto backend = archive->OpenFile(path, mode, attributes);
     if (backend.Failed()) {
         return std::make_pair(backend.Code(), open_timeout_ns);
     }
 
-    auto file = std::make_shared<File>(system.Kernel(), std::move(backend).Unwrap(), path);
+    auto file = std::make_shared<File>(system.Kernel(), std::move(backend).Unwrap(), path,
+                                       std::move(slot));
     return std::make_pair(std::move(file), open_timeout_ns);
 }
 
@@ -497,6 +536,16 @@ void ArchiveManager::RegisterArticSystemSaveData(
 }
 
 ArchiveManager::ArchiveManager(Core::System& system) : system(system) {
+    if (const auto* setting = std::getenv("AZAHAR_STRICT_SD_OPEN_LIMIT")) {
+        const std::string_view text{setting};
+        u32 limit{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), limit);
+        if (error == std::errc{} && end == text.data() + text.size() && limit != 0) {
+            sd_file_budget = std::make_shared<SDFileBudget>(limit);
+        } else {
+            LOG_WARNING(Service_FS, "AZAHAR_STRICT_SD_OPEN_LIMIT: expected a positive decimal u32");
+        }
+    }
     RegisterArchiveTypes();
 }
 

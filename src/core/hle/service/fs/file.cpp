@@ -31,8 +31,9 @@ void File::serialize(Archive& ar, const unsigned int) {
 File::File() : File(Core::Global<Kernel::KernelSystem>()) {}
 
 File::File(Kernel::KernelSystem& kernel, std::unique_ptr<FileSys::FileBackend>&& backend,
-           const FileSys::Path& path)
+           const FileSys::Path& path, std::shared_ptr<SDFileSlot> slot)
     : File(kernel) {
+    sd_file_slot = std::move(slot);
     this->backend = std::move(backend);
     this->path = path;
 }
@@ -319,6 +320,7 @@ void File::Close(Kernel::HLERequestContext& ctx) {
 
     if (!backend->AllowsCachedReads() && !Settings::values.async_fs_operations) {
         backend->Close();
+        sd_file_slot.reset();
         IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
         rb.Push(ResultSuccess);
         return;
@@ -329,7 +331,8 @@ void File::Close(Kernel::HLERequestContext& ctx) {
             backend->Close();
             return 0;
         },
-        [](Kernel::HLERequestContext& ctx) {
+        [this](Kernel::HLERequestContext& ctx) {
+            sd_file_slot.reset();
             IPC::RequestBuilder rb(ctx, 1, 0);
             rb.Push(ResultSuccess);
         },

@@ -71,7 +71,7 @@ void FS_USER::OpenFile(Kernel::HLERequestContext& ctx) {
 
     if (!archives.ArchiveIsSlow(archive_handle) && !Settings::values.async_fs_operations) {
         const auto [file_res, open_timeout_ns] =
-            archives.OpenFileFromArchive(archive_handle, file_path, mode, attributes);
+            archives.OpenFileFromArchive(archive_handle, file_path, mode, attributes, 0x0802);
         IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
         rb.Push(file_res.Code());
         if (file_res.Succeeded()) {
@@ -107,7 +107,7 @@ void FS_USER::OpenFile(Kernel::HLERequestContext& ctx) {
         [this, async_data](Kernel::HLERequestContext& ctx) {
             async_data->file =
                 archives.OpenFileFromArchive(async_data->archive_handle, async_data->file_path,
-                                             async_data->mode, async_data->attributes);
+                                             async_data->mode, async_data->attributes, 0x0802);
             auto time_took = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - async_data->pre_timer);
             if (Settings::values.deterministic_async_operations) {
@@ -173,7 +173,7 @@ void FS_USER::OpenFileDirectly(Kernel::HLERequestContext& ctx) {
         SCOPE_EXIT({ archives.CloseArchive(*archive_handle); });
 
         const auto [file_res, open_timeout_ns] =
-            archives.OpenFileFromArchive(*archive_handle, file_path, mode, attributes);
+            archives.OpenFileFromArchive(*archive_handle, file_path, mode, attributes, 0x0803);
         rb.Push(file_res.Code());
         if (file_res.Succeeded()) {
             std::shared_ptr<File> file = *file_res;
@@ -222,7 +222,7 @@ void FS_USER::OpenFileDirectly(Kernel::HLERequestContext& ctx) {
             }
             async_data->file =
                 archives.OpenFileFromArchive(*async_data->archive_handle, async_data->file_path,
-                                             async_data->mode, async_data->attributes);
+                                             async_data->mode, async_data->attributes, 0x0803);
             archives.CloseArchive(*async_data->archive_handle);
             auto time_took = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - async_data->pre_timer);

@@ -35,12 +35,17 @@ private:
     friend class boost::serialization::access;
 };
 
+class SDFileSlot;
+
 // TODO: File is not a real service, but it can still utilize ServiceFramework::RegisterHandlers.
 // Consider splitting ServiceFramework interface.
 class File final : public ServiceFramework<File, FileSessionSlot> {
+    // Declared before the backend so destruction closes the file before releasing its slot.
+    std::shared_ptr<SDFileSlot> sd_file_slot;
+
 public:
     File(Kernel::KernelSystem& kernel, std::unique_ptr<FileSys::FileBackend>&& backend,
-         const FileSys::Path& path);
+         const FileSys::Path& path, std::shared_ptr<SDFileSlot> slot = {});
     ~File() = default;
 
     std::string GetName() const {
