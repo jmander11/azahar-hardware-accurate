@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
 // Emulator-only diagnostic. Keep the shared ring stopped; execute no GX commands.
 #include <3ds.h>
 #include <stdio.h>

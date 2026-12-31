@@ -67,6 +67,13 @@ public:
         }
     }
 
+    void CheckWrite(VAddr vaddr, size_t size, const char* access, bool allow_alias = true) {
+        CheckAccess(vaddr, size, access, allow_alias);
+        if (Memory::StrictUnmapped::WriteEnabled()) [[unlikely]] {
+            memory.CheckStrictCpuWrite(vaddr, size, strict_memory_pc);
+        }
+    }
+
     std::uint8_t MemoryRead8(VAddr vaddr) override {
         CheckAccess(vaddr, 1, "read");
         return memory.Read8(vaddr);
@@ -85,36 +92,36 @@ public:
     }
 
     void MemoryWrite8(VAddr vaddr, std::uint8_t value) override {
-        CheckAccess(vaddr, 1, "write");
+        CheckWrite(vaddr, 1, "write");
         memory.Write8(vaddr, value);
     }
     void MemoryWrite16(VAddr vaddr, std::uint16_t value) override {
-        CheckAccess(vaddr, 2, "write");
+        CheckWrite(vaddr, 2, "write");
         memory.Write16(vaddr, value);
     }
     void MemoryWrite32(VAddr vaddr, std::uint32_t value) override {
-        CheckAccess(vaddr, 4, "write");
+        CheckWrite(vaddr, 4, "write");
         memory.Write32(vaddr, value);
     }
     void MemoryWrite64(VAddr vaddr, std::uint64_t value) override {
-        CheckAccess(vaddr, 8, "write");
+        CheckWrite(vaddr, 8, "write");
         memory.Write64(vaddr, value);
     }
 
     bool MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) override {
-        CheckAccess(vaddr, 1, "write-exclusive", false);
+        CheckWrite(vaddr, 1, "write-exclusive", false);
         return memory.WriteExclusive8(vaddr, value, expected);
     }
     bool MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) override {
-        CheckAccess(vaddr, 2, "write-exclusive", false);
+        CheckWrite(vaddr, 2, "write-exclusive", false);
         return memory.WriteExclusive16(vaddr, value, expected);
     }
     bool MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) override {
-        CheckAccess(vaddr, 4, "write-exclusive", false);
+        CheckWrite(vaddr, 4, "write-exclusive", false);
         return memory.WriteExclusive32(vaddr, value, expected);
     }
     bool MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) override {
-        CheckAccess(vaddr, 8, "write-exclusive", false);
+        CheckWrite(vaddr, 8, "write-exclusive", false);
         return memory.WriteExclusive64(vaddr, value, expected);
     }
 
@@ -184,7 +191,7 @@ static void StrictAlignCheck(u64 address, u64 location, u64 cpsr64) {
 }
 
 void PreCodeTranslationHook(bool is_thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
-    if (Memory::StrictUnmapped::Enabled()) {
+    if (Memory::StrictUnmapped::Enabled() || Memory::StrictUnmapped::WriteEnabled()) {
         ir.CallHostFunction(&SetStrictMemoryPC, ir.Imm64(pc));
     }
     static const bool strict_align = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_ALIGN");

@@ -1,4 +1,8 @@
-// Standalone host test: c++ -std=c++20 -Isrc tools/hardware_strict/unmapped.cpp -o /tmp/strict-unmapped
+// Copyright 2026 Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
+// Standalone host test: c++ -std=c++20 -Isrc tools/hardware-strict/unmapped.cpp -o /tmp/strict-unmapped
 #include <cassert>
 #include "core/strict_unmapped.h"
 

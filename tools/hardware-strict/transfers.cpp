@@ -1,4 +1,8 @@
-// Standalone host test: c++ -std=c++20 -Isrc tools/hardware_strict/transfers.cpp -o /tmp/strict-transfers
+// Copyright 2026 Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
+// Standalone host test: c++ -std=c++20 -Isrc tools/hardware-strict/transfers.cpp -o /tmp/strict-transfers
 #include <cassert>
 #include "video_core/strict_transfers.h"
 

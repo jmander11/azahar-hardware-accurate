@@ -198,6 +198,13 @@ static void CheckAccess(const ARMul_State& cpu, u32 address, size_t size, const 
     }
 }
 
+static void CheckWrite(const ARMul_State& cpu, u32 address, size_t size) {
+    CheckAccess(cpu, address, size, "write");
+    if (Memory::StrictUnmapped::WriteEnabled()) [[unlikely]] {
+        cpu.memory.CheckStrictCpuWrite(address, size, cpu.Reg[15]);
+    }
+}
+
 u8 ARMul_State::ReadMemory8(u32 address) const {
     CheckAccess(*this, address, 1, "read");
     return memory.Read8(address);
@@ -234,12 +241,12 @@ u64 ARMul_State::ReadMemory64(u32 address) const {
 }
 
 void ARMul_State::WriteMemory8(u32 address, u8 data) {
-    CheckAccess(*this, address, 1, "write");
+    CheckWrite(*this, address, 1);
     memory.Write8(address, data);
 }
 
 void ARMul_State::WriteMemory16(u32 address, u16 data) {
-    CheckAccess(*this, address, 2, "write");
+    CheckWrite(*this, address, 2);
     if (InBigEndianMode())
         data = Common::swap16(data);
 
@@ -247,7 +254,7 @@ void ARMul_State::WriteMemory16(u32 address, u16 data) {
 }
 
 void ARMul_State::WriteMemory32(u32 address, u32 data) {
-    CheckAccess(*this, address, 4, "write");
+    CheckWrite(*this, address, 4);
     if (InBigEndianMode())
         data = Common::swap32(data);
 
@@ -255,7 +262,7 @@ void ARMul_State::WriteMemory32(u32 address, u32 data) {
 }
 
 void ARMul_State::WriteMemory64(u32 address, u64 data) {
-    CheckAccess(*this, address, 8, "write");
+    CheckWrite(*this, address, 8);
     if (InBigEndianMode())
         data = Common::swap64(data);
 

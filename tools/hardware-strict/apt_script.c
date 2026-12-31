@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright 2026 Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
 // HLE DSP only: the dummy component is not console firmware.
 #include <3ds.h>
 #include <stdatomic.h>

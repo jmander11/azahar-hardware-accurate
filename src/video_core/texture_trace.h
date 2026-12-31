@@ -1,3 +1,7 @@
+// Copyright 2026 Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
 // Opt-in host-side trace of texture filter state. No guest IO.
 #pragma once
 #include <algorithm>
@@ -15,8 +19,8 @@ inline std::unordered_map<std::uint64_t, std::uint64_t> fingerprints;
 constexpr unsigned kFrames = 8;
 constexpr unsigned kMaxRows = 100000;
 
-// Hash 32 evenly spaced eight-byte words of native mip 0. Host reader matches
-// (format, width, height, hash) to a unique staged map texture; never dump texels.
+// Hash 32 evenly spaced eight-byte words of native mip 0. A reader can match
+// (format, width, height, hash) to a known texture; texels are never written.
 template<class Memory>
 std::uint64_t Fingerprint(Memory& memory, unsigned addr, unsigned size) {
     if (size < 8 || !memory.IsValidPhysicalAddress(addr) ||
@@ -54,8 +58,8 @@ void Draw(Memory& memory, const Texturing& texturing, unsigned vertices) {
     }
 }
 
-// SetBufferSwap on the emulated GPU, not an RPC request in wall time. Arm
-// at a known held-B pose. The first boundary opens a window; next eight
+// SetBufferSwap on the emulated GPU, not an RPC request in wall time. The
+// arm file starts the trace. The first boundary opens a window; next eight
 // successive top swaps seal the corresponding PICA draws and LCD bytes.
 template<class Readback>
 void TopSwap(unsigned width, unsigned stride, unsigned format, unsigned addr, Readback readback) {

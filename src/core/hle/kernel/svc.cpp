@@ -2451,7 +2451,7 @@ const SVC::FunctionDef* SVC::GetSVCInfo(u32 func_num) {
 MICROPROFILE_DEFINE(Kernel_SVC, "Kernel", "SVC", MP_RGB(70, 200, 70));
 
 static bool StrictPmuEnabled() {
-    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PMU");
+    static const bool enabled = Common::StrictFlag("AZAHAR_STRICT_PMU");
     return enabled;
 }
 

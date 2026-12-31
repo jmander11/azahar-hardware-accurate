@@ -1,3 +1,4 @@
+// Copyright 2026 Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
@@ -14,7 +15,7 @@
 namespace Pica::StrictExtent {
 
 inline bool Enabled() {
-    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_EXTENT");
+    static const bool enabled = Common::StrictFlag("AZAHAR_STRICT_EXTENT"); // not part of ALL
     return enabled;
 }
 

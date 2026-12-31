@@ -542,7 +542,7 @@ void GPU::ApplyPerProgramSettings(u64 program_ID) {
 
 
 // Host-local capture, including finalized citro3d packets. Fail closed
-// on I/O errors; silent incomplete captures are not valid smoke receipts.
+// on I/O errors; an incomplete capture must not look valid.
 static std::FILE* CommandCaptureManifest() {
     static const char* dir = std::getenv("AZAHAR_COMMAND_CAPTURE");
     if (!dir) return nullptr;

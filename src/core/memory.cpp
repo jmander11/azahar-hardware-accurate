@@ -47,24 +47,6 @@ constexpr u32 SIGSEGV = 11;
 #endif
 
 namespace Memory {
-// Diagnostic, not guest exception emulation. Check full page-rounded CodeSet
-// segments after loader relocation. Abort before CPU/HLE writes, including STREX.
-static void StrictWriteCheck(const Kernel::Process& process, u32 pc, u32 addr, size_t size) {
-    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_WRITE");
-    if (!enabled || !size || !process.codeset || process.status != Kernel::ProcessStatus::Running) return;
-    const auto& cs = *process.codeset;
-    for (const auto* seg : {&cs.CodeSegment(), &cs.RODataSegment()}) {
-        const uint64_t lo = seg->addr, hi = lo + seg->size;
-        if (uint64_t(addr) < hi && uint64_t(addr) + size > lo) {
-            std::fprintf(stderr, "STRICT_WRITE FAULT pc=%08x address=%08x size=%zu segment=%08x..%08llx\n",
-                         pc, addr, size, seg->addr, (unsigned long long)hi);
-            std::fflush(stderr);
-            std::abort();
-        }
-    }
-}
-
-
 void PageTable::Clear() {
     pointers.raw.fill(nullptr);
     pointers.refs.fill(MemoryRef());
@@ -309,7 +291,6 @@ public:
     template <bool UNSAFE>
     void WriteBlockImpl(const Kernel::Process& process, const VAddr dest_addr,
                         const void* src_buffer, const std::size_t size) {
-        StrictWriteCheck(process, GetPC(), dest_addr, size);
         auto& page_table = *process.vm_manager.page_table;
         std::size_t remaining_size = size;
         std::size_t page_index = dest_addr >> CITRA_PAGE_BITS;
@@ -802,7 +783,6 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
 template <typename T>
 void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
                          const T data) {
-    StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
     if (strict_cache_enabled) [[unlikely]] {
         impl->CacheVirtual(*page_table, vaddr, sizeof(T), CacheDiagnosticOp::CpuWrite, "CPU");
     }
@@ -883,7 +863,6 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
 
 template <typename T>
 bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
-    StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
     u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     const auto track = [&](bool success) {
         if (strict_cache_enabled && success) [[unlikely]] {
@@ -985,6 +964,26 @@ void MemorySystem::CheckStrictCpuAccess(VAddr address, size_t size, VAddr pc, co
                                         bool allow_luma_alias) const {
     if (const auto missing = FirstUnmappedCpuByte(address, size, allow_luma_alias)) {
         StrictUnmapped::Fault(access, pc, *missing, size);
+    }
+}
+
+void MemorySystem::CheckStrictCpuWrite(VAddr address, size_t size, VAddr pc) const {
+    // Diagnostic, not guest exception emulation. Full page-rounded CodeSet segments,
+    // after loader relocation. Host writes (debugger, loader services) never get here.
+    const auto process = impl->system.Kernel().GetCurrentProcess();
+    if (!process || !process->codeset || process->status != Kernel::ProcessStatus::Running) {
+        return;
+    }
+    const auto& code_set = *process->codeset;
+    for (const auto* segment : {&code_set.CodeSegment(), &code_set.RODataSegment()}) {
+        const u64 begin = segment->addr, end = begin + segment->size;
+        if (address < end && u64{address} + size > begin) {
+            std::fprintf(stderr,
+                         "STRICT_WRITE FAULT pc=%08x address=%08x size=%zu segment=%08x..%08llx\n",
+                         pc, address, size, segment->addr, static_cast<unsigned long long>(end));
+            std::fflush(stderr);
+            std::abort();
+        }
     }
 }
 

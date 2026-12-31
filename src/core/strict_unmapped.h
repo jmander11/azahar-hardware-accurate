@@ -1,3 +1,4 @@
+// Copyright 2026 Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
@@ -31,6 +32,12 @@ constexpr std::optional<VAddr> FirstMissing(VAddr addr, size_t size, IsMapped is
         addr += static_cast<VAddr>(chunk);
     }
     return std::nullopt;
+}
+
+// AZAHAR_STRICT_WRITE shares the CPU access callbacks.
+inline bool WriteEnabled() {
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_WRITE");
+    return enabled;
 }
 
 [[noreturn]] inline void Fault(const char* access, VAddr pc, VAddr address, size_t size) {

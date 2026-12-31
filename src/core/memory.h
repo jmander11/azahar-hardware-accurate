@@ -685,6 +685,9 @@ public:
     void CheckStrictCpuAccess(VAddr address, size_t size, VAddr pc, const char* access,
                               bool allow_luma_alias = false) const;
 
+    /// Diagnostic CPU store only: stops on writes to the process's own code or read-only data.
+    void CheckStrictCpuWrite(VAddr address, size_t size, VAddr pc) const;
+
     /// Returns true if the address refers to a valid memory region
     bool IsValidPhysicalAddress(PAddr paddr);
 

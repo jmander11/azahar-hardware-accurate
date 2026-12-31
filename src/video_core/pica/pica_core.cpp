@@ -334,6 +334,10 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
         if (cmd_list.current_index % 2 != 0) {
             cmd_list.current_index++;
         }
+        // Only the last packet's padding word was left.
+        if (strict_cmdlist && cmd_list.current_index >= cmd_list.length) [[unlikely]] {
+            break;
+        }
 
         // Early path that processes commands in batches of 4. If any of the commands
         // needs special handling or has extra length it stops and falls back to the
