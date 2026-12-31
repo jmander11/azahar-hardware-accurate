@@ -1533,8 +1533,9 @@ void PicaCore::LoadVertices(bool is_indexed) {
     geometry_pipeline.Setup(shader_engine.get());
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
+    // The batched path adds triangles without the per-vertex handler, so checks that need it opt out.
     if (pipeline.use_gs == PipelineRegs::UseGS::No && !debug_context && !strict_finite &&
-        !strict_mova && !strict_outmap) {
+        !strict_mova && !strict_outmap && !StrictExtent::Enabled()) {
         LoadVerticesBatched(loader, base_address, index_address_8, index_u16, is_indexed);
         return;
     }
