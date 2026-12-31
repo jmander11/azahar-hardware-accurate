@@ -1,3 +1,4 @@
+#include "video_core/texture_trace.h"
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -377,6 +378,14 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
     }
 
     if (screen_id == 0) {
+        const auto left = framebuffer.second_fb_active ? framebuffer.address_left2 : framebuffer.address_left1;
+        TextureTrace::TopSwap(framebuffer.height, framebuffer.stride, framebuffer.format,
+            left, [&](u32 addr, u32 bytes) -> const u8* {
+                if (!impl->memory.IsValidPhysicalAddress(addr) ||
+                    !impl->memory.IsValidPhysicalAddress(addr + bytes - 1)) return nullptr;
+                FlushRegion(addr, bytes);
+                return impl->memory.GetPhysicalPointer(addr);
+            });
         MicroProfileFlip();
         impl->system.perf_stats->EndGameFrame();
     }

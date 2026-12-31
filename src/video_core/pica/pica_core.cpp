@@ -11,6 +11,7 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/texture_trace.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
@@ -632,6 +633,7 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         if (track_drawn_targets && TrackRightEyeDraw()) [[unlikely]] {
             break;
         }
+        TextureTrace::Draw(memory, regs.internal.texturing, regs.internal.pipeline.num_vertices);
         DrawArrays(is_indexed);
         break;
     }
