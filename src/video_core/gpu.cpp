@@ -1,5 +1,8 @@
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
@@ -645,6 +648,55 @@ void GPU::MemoryTransfer() {
 }
 
 void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
+    // Emulator-only readback at every LCD frame, including startup before RPC.
+    // Read the actual GSP format bits, not Azahar's historically 400-only height.
+    if (const char* dir = std::getenv("AZAHAR_BOOT_CAPTURE")) {
+        static unsigned frame = 0, stop = 600;
+        const auto& top = impl->pica.regs.framebuffer_config[0];
+        const u32 first_addr = top.active_fb == 0 ? top.address_left1 : top.address_left2;
+        if (first_addr >= 0x20000000 && frame < stop) {
+            char name[1024];
+            std::snprintf(name, sizeof name, "%s/frames.csv", dir);
+            FILE* meta = std::fopen(name, frame ? "a" : "w");
+            if (!meta) std::abort();
+            if (!frame) std::fprintf(meta, "frame,screen,columns,format,address,force_fill,nonzero,left_nonzero,right_nonzero\n");
+            for (unsigned scr = 0; scr < 2; ++scr) {
+                const auto& fb = impl->pica.regs.framebuffer_config[scr];
+                const auto fill = scr ? impl->pica.regs_lcd.color_fill_bottom : impl->pica.regs_lcd.color_fill_top;
+                const unsigned cols = scr ? 320 : ((fb.format & (0x40 | 0x20)) ? 400 : 800);
+                const u32 addr = fb.active_fb == 0 ? fb.address_left1 : fb.address_left2;
+                // Supports libctru's RGB8 (BGR byte image) for both LCDs.
+                if ((fb.format & 7) != 1 || !addr || fb.stride != 720) std::abort();
+                impl->rasterizer->FlushRegion(addr, fb.stride * cols);
+                const u8* src = impl->memory.GetPhysicalPointer(addr);
+                if (!src) std::abort();
+                std::vector<u8> rgb(cols * 240 * 3);
+                unsigned nz = 0, left = 0, right = 0;
+                for (unsigned y = 0; y < 240; ++y) {
+                    for (unsigned x = 0; x < cols; ++x) {
+                        const unsigned off = x * fb.stride + (239 - y) * 3;
+                        const unsigned dst = (y * cols + x) * 3;
+                        for (unsigned c = 0; c < 3; ++c)
+                            rgb[dst+c] = fill.is_enabled ? static_cast<u8>(fill.raw >> (8*c)) : src[off+2-c];
+                        if (rgb[dst] || rgb[dst+1] || rgb[dst+2]) { ++nz; if (x < 400) ++left; else ++right; }
+                    }
+                }
+                if (!scr && nz && !fill.is_enabled && stop == 600) {
+                    const unsigned desired = frame + 60;
+                    stop = desired < 120 ? 120 : desired > 600 ? 600 : desired;
+                }
+                std::snprintf(name, sizeof name, "%s/f%03u_%s.ppm", dir, frame, scr ? "bottom" : "top");
+                FILE* out = std::fopen(name, "wb");
+                if (!out) std::abort();
+                std::fprintf(out, "P6\n%u 240\n255\n", cols);
+                if (std::fwrite(rgb.data(), 1, rgb.size(), out) != rgb.size()) std::abort();
+                std::fclose(out);
+                std::fprintf(meta, "%u,%u,%u,%u,%u,%u,%u,%u,%u\n", frame, scr, cols, fb.format, addr, fill.is_enabled.Value(), nz, left, right);
+            }
+            std::fclose(meta);
+            ++frame;
+        }
+    }
     // Signal to GSP that GPU interrupt has occurred
     impl->signal_interrupt(Service::GSP::InterruptId::PDC0, 0);
     impl->signal_interrupt(Service::GSP::InterruptId::PDC1, 0);
