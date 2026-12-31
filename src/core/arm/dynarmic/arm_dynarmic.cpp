@@ -3,6 +3,12 @@
 // Refer to the LICENSE.txt file included.
 
 #include <csignal>
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <dynarmic/frontend/A32/a32_ir_emitter.h>
+#include <dynarmic/frontend/A32/a32_types.h>
 #include <cstring>
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/optimization_flags.h>
@@ -79,6 +85,120 @@ public:
     bool MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) override {
         return memory.WriteExclusive64(vaddr, value, expected);
     }
+
+// Opt-in ARM + Thumb-1 alignment sentinel (ARMv6K has no Thumb-2). Included in DynarmicUserCallbacks.
+// No guest state modifications. Fail closed before the unsafe instruction.
+// This is a diagnostic host abort, NOT emulation of the ARM data-abort vector.
+static void StrictAlignRecord(u32 pc, u32 instruction) {
+    static const char* path = std::getenv("AZAHAR_STRICT_ALIGN_COVERAGE");
+    if (!path || pc >= 0x400000)
+        return;
+    // Exact, collision-free PC set for code below 4 MiB.
+    // Relaxed atomics also support Azahar configurations with concurrent cores.
+    static std::array<std::atomic<u32>, 0x200000> seen{};
+    auto& slot = seen[pc >> 1];
+    if (slot.load(std::memory_order_relaxed) == instruction)
+        return;
+    if (slot.exchange(instruction, std::memory_order_relaxed) != instruction) {
+        static std::FILE* out = std::fopen(path, "a");
+        if (out) {
+            std::fprintf(out, "%08x\t%08x\n", pc, instruction);
+            std::fflush(out);
+        }
+    }
+}
+
+static void StrictAlignCheckThumb(u64 address, u64 location, u64 cpsr) {
+    StrictAlignRecord(u32(location), u32(location >> 32));
+    if (address & 3) {
+        std::fprintf(stderr, "STRICT_ALIGN FAULT thumb1 pc=%08x instruction=%04x address=%08x cpsr=%08x\n",
+                     u32(location), u32(location >> 32), u32(address), u32(cpsr));
+        std::fflush(stderr);
+        std::abort();
+    }
+}
+
+static void StrictAlignCheck(u64 address, u64 location, u64 cpsr64) {
+    const u32 w = u32(location >> 32), pc = u32(location), cpsr = u32(cpsr64);
+    const bool n = cpsr >> 31, z = (cpsr >> 30) & 1,
+               c = (cpsr >> 29) & 1, v = (cpsr >> 28) & 1;
+    bool execute = false;
+    switch (w >> 28) {
+    case 0: execute = z; break;
+    case 1: execute = !z; break;
+    case 2: execute = c; break;
+    case 3: execute = !c; break;
+    case 4: execute = n; break;
+    case 5: execute = !n; break;
+    case 6: execute = v; break;
+    case 7: execute = !v; break;
+    case 8: execute = c && !z; break;
+    case 9: execute = !c || z; break;
+    case 10: execute = n == v; break;
+    case 11: execute = n != v; break;
+    case 12: execute = !z && n == v; break;
+    case 13: execute = z || n != v; break;
+    case 14: execute = true; break;
+    default: break; // unconditional extension encodings are not covered
+    }
+    if (execute)
+        StrictAlignRecord(pc, w);
+    if (execute && (address & 3)) {
+        std::fprintf(stderr, "STRICT_ALIGN FAULT pc=%08x instruction=%08x address=%08x cpsr=%08x\n",
+                     pc, w, u32(address), cpsr);
+        std::fflush(stderr);
+        std::abort();
+    }
+}
+
+void PreCodeTranslationHook(bool is_thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
+    if (!std::getenv("AZAHAR_STRICT_ALIGN"))
+        return;
+    const auto code = MemoryReadCode(pc);
+    if (!code)
+        return;
+    if (is_thumb) {
+        // ARM11 supports Thumb-1 only: the only alignment-sensitive transfers
+        // here are LDM/STM and PUSH/POP. No IT predication or Thumb-2 on v6K.
+        const u32 h = *code & 0xffff;
+        const bool multiple = (h & 0xf000) == 0xc000;
+        const bool stack = (h & 0xf600) == 0xb400;
+        if (multiple || stack) {
+            const auto rn = static_cast<Dynarmic::A32::Reg>(stack ? 13 : ((h >> 8) & 7));
+            ir.CallHostFunction(&StrictAlignCheckThumb, ir.ZeroExtendToLong(ir.GetRegister(rn)),
+                                ir.Imm64((u64(h) << 32) | pc), ir.ZeroExtendToLong(ir.GetCpsr()));
+        }
+        return;
+    }
+    const u32 w = *code;
+    if ((w >> 28) == 15)
+        return;
+    const bool multiple = (w & 0x0e000000) == 0x08000000;
+    // MCRR/MRRC (VMOV between two GPRs and Dn) shares the coprocessor
+    // major opcode but is NOT memory: exclude it before examining Rn.
+    const bool pair_move = (w & 0x0fe00000) == 0x0c400000;
+    const bool vfp = (w & 0x0e000e00) == 0x0c000a00 && !pair_move;
+    const bool dual = (w & 0x0e100090) == 0x00000090 && ((w >> 5) & 3) >= 2;
+    // Word SWP plus word/doubleword LDREX/STREX. Byte/halfword
+    // variants have different alignment requirements: do not falsely demand
+    // word alignment for them.
+    const u32 sync_op = (w >> 20) & 0xff;
+    const bool sync = (w & 0x0f0000f0) == 0x01000090 &&
+        (sync_op == 0x10 || sync_op == 0x18 || sync_op == 0x19 || sync_op == 0x1a || sync_op == 0x1b);
+    if (!multiple && !vfp && !dual && !sync)
+        return;
+    auto address = ir.GetRegister(static_cast<Dynarmic::A32::Reg>((w >> 16) & 15));
+    // Multiple and VFP offsets are multiples of four: base residue suffices.
+    // LDRD/STRD can have arbitrary immediate/register pre-index offsets.
+    if (dual && (w & (1u << 24))) {
+        const auto offset = (w & (1u << 22))
+            ? ir.Imm32(((w >> 4) & 0xf0) | (w & 15))
+            : ir.GetRegister(static_cast<Dynarmic::A32::Reg>(w & 15));
+        address = Dynarmic::IR::U32((w & (1u << 23)) ? ir.Add(address, offset) : ir.Sub(address, offset));
+    }
+    ir.CallHostFunction(&StrictAlignCheck, ir.ZeroExtendToLong(address),
+                        ir.Imm64((u64(w) << 32) | pc), ir.ZeroExtendToLong(ir.GetCpsr()));
+}
 
     void InterpreterFallback(VAddr pc, std::size_t num_instructions) override {
         // Should never happen.

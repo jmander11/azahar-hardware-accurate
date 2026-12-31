@@ -12,7 +12,8 @@
 	url = https://github.com/catchorg/Catch2
 [submodule "dynarmic"]
 	path = externals/dynarmic
-	url = https://github.com/azahar-emu/dynarmic.git
+	url = https://github.com/jmander11/azahar-hardware-accurate.git
+	branch = dynarmic-hardware-accurate
 [submodule "xbyak"]
 	path = externals/xbyak
 	url = https://github.com/herumi/xbyak.git
