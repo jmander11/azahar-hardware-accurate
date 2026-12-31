@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <optional>
 #include "video_core/pica/output_vertex.h"
 #include "video_core/shader/debug_data.h"
@@ -18,6 +19,8 @@ namespace Pica::Shader {
 // Bounded diagnostic execution of a copy of a vertex unit (no geometry emitter).
 struct VertexTrace {
     std::optional<u32> consecutive_mova;
+    std::optional<u32> end_pc;
+    std::array<std::array<u16, 4>, 16> output_writes{};
 };
 
 VertexTrace TraceVertex(const ShaderSetup& setup, const ShaderUnit& vertex);

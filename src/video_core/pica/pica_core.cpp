@@ -1160,11 +1160,40 @@ static void CheckFramebufferRead(const FramebufferRegs& regs, PAddr cursor) {
 
 static const bool strict_mova = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_MOVA");
 
-static void CheckVertexProgram(const ShaderSetup& setup, const ShaderUnit& unit, PAddr cursor) {
+static const bool strict_outmap = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_OUTMAP");
+
+static void CheckVertexProgram(const ShaderSetup& setup, const ShaderUnit& unit,
+                               const RegsInternal& regs, PAddr cursor) {
     const auto trace = Shader::TraceVertex(setup, unit);
-    if (trace.consecutive_mova) {
+    if (strict_mova && trace.consecutive_mova) {
         LOG_WARNING(HW_GPU, "STRICT_PICA_MOVA consecutive MOVA vs_pc={} cmd_cursor={:#010x}",
                     *trace.consecutive_mova, cursor);
+    }
+    if (!strict_outmap || !trace.end_pc || regs.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
+        return;
+    }
+    const u32 mask = regs.vs.output_mask;
+    const u32 total = regs.rasterizer.vs_output_total;
+    if (static_cast<u32>(std::popcount(mask)) != total) {
+        LOG_WARNING(HW_GPU, "STRICT_PICA_OUTMAP mask={:#06x} total={} cmd_cursor={:#010x}",
+                    mask, total, cursor);
+    }
+    u32 slot = 0;
+    for (u32 reg = 0; reg < trace.output_writes.size(); ++reg) {
+        const bool mapped = (mask & (1u << reg)) != 0;
+        const u32 map = mapped && slot < total ? regs.rasterizer.vs_output_attributes[slot].raw :
+                                                0x1f1f1f1f;
+        slot += mapped;
+        for (u32 lane = 0; lane < 4; ++lane) {
+            const bool mapped_lane = ((map >> (8 * lane)) & 31) != 31;
+            const u32 writes = trace.output_writes[reg][lane];
+            if ((!mapped && writes != 0) || (mapped_lane && writes != 1)) {
+                LOG_WARNING(HW_GPU,
+                            "STRICT_PICA_OUTMAP o{}.{} writes={} mask={:#06x} mapped_lane={} "
+                            "vs_end_pc={} cmd_cursor={:#010x}",
+                            reg, lane, writes, mask, mapped_lane, *trace.end_pc, cursor);
+            }
+        }
     }
 }
 
@@ -1192,8 +1221,9 @@ void PicaCore::DrawImmediate() {
 
     // Invoke the vertex shader for the vertex.
     shader_unit.LoadInput(regs.internal.vs, immediate.input_vertex);
-    if (strict_mova) [[unlikely]] {
-        CheckVertexProgram(vs_setup, shader_unit, cmd_list.addr + 4 * cmd_list.current_index);
+    if (strict_mova || strict_outmap) [[unlikely]] {
+        CheckVertexProgram(vs_setup, shader_unit, regs.internal,
+                           cmd_list.addr + 4 * cmd_list.current_index);
     }
     shader_engine->Run(vs_setup, shader_unit);
     shader_unit.WriteOutput(regs.internal.vs, output);
@@ -1305,7 +1335,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                 regs.internal.pipeline.triangle_topology);
 
     // Attempt to use hardware vertex shaders if possible.
-    if (accelerate_draw && !strict_finite && !strict_mova &&
+    if (accelerate_draw && !strict_finite && !strict_mova && !strict_outmap &&
         rasterizer->AccelerateDrawBatch(is_indexed)) {
         return;
     }
@@ -1387,7 +1417,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
         if (!vertex_cache_hit) {
             // Initialize data for the current vertex
             AttributeBuffer input;
-            if (strict_finite || strict_mova) [[unlikely]] {
+            if (strict_finite || strict_mova || strict_outmap) [[unlikely]] {
                 input = {};
             }
             loader.LoadVertex(base_address, index, vertex, input, input_default_attributes);
@@ -1406,8 +1436,9 @@ void PicaCore::LoadVertices(bool is_indexed) {
 
             // Invoke the vertex shader for this vertex.
             shader_unit.LoadInput(regs.internal.vs, input);
-            if (strict_mova) [[unlikely]] {
-                CheckVertexProgram(vs_setup, shader_unit, cmd_list.addr + 4 * cmd_list.current_index);
+            if (strict_mova || strict_outmap) [[unlikely]] {
+                CheckVertexProgram(vs_setup, shader_unit, regs.internal,
+                                   cmd_list.addr + 4 * cmd_list.current_index);
             }
             shader_engine->Run(vs_setup, shader_unit);
             shader_unit.WriteOutput(regs.internal.vs, vs_output);

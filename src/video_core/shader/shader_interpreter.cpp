@@ -112,6 +112,17 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
     // Constants for handling invalid inputs
     static f24 dummy_vec4_float24_zeros[4] = {f24::Zero(), f24::Zero(), f24::Zero(), f24::Zero()};
 
+    const auto trace_output = [&](nihstro::DestRegister dest, const SwizzlePattern& swizzle) {
+        if constexpr (Trace) {
+            if (dest.GetRegisterType() == RegisterType::Output) {
+                auto& writes = trace->output_writes[dest.GetIndex()];
+                for (u32 lane = 0; lane < 4; ++lane) {
+                    writes[lane] += swizzle.DestComponentEnabled(lane);
+                }
+            }
+        }
+    };
+
     u32 iteration = 0;
     bool should_stop = false;
     bool previous_mova = false;
@@ -237,6 +248,11 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             debug_data.max_opdesc_id =
                 std::max<u32>(debug_data.max_opdesc_id, 1 + instr.common.operand_desc_id);
 
+            if constexpr (Trace) {
+                if (instr.opcode.Value().GetInfo().subtype & OpCode::Info::Dest) {
+                    trace_output(instr.common.dest.Value(), swizzle);
+                }
+            }
             switch (instr.opcode.Value().EffectiveOpCode()) {
             case OpCode::Id::ADD: {
                 Record<DebugDataRecord::SRC1>(debug_data, iteration, src1);
@@ -542,6 +558,9 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             }
 
             default:
+                if constexpr (Trace) {
+                    return;
+                }
                 LOG_ERROR(HW_GPU, "Unhandled arithmetic instruction: 0x{:02x} ({}): 0x{:08x}",
                           (int)instr.opcode.Value().EffectiveOpCode(),
                           instr.opcode.Value().GetInfo().name, instr.hex);
@@ -558,6 +577,9 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
                 const SwizzlePattern& mad_swizzle = *reinterpret_cast<const SwizzlePattern*>(
                     &swizzle_data[instr.mad.operand_desc_id]);
 
+                if constexpr (Trace) {
+                    trace_output(instr.mad.dest.Value(), mad_swizzle);
+                }
                 bool is_inverted = (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MADI);
 
                 const f24* src1_ = LookupSourceRegister(instr.mad.GetSrc1(is_inverted), 0);
@@ -627,6 +649,9 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
                 }
                 Record<DebugDataRecord::DEST_OUT>(debug_data, iteration, dest);
             } else {
+                if constexpr (Trace) {
+                    return;
+                }
                 LOG_ERROR(HW_GPU, "Unhandled multiply-add instruction: 0x{:02x} ({}): 0x{:08x}",
                           (int)instr.opcode.Value().EffectiveOpCode(),
                           instr.opcode.Value().GetInfo().name, instr.hex);
@@ -638,6 +663,11 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             // Handle each instruction on its own
             switch (instr.opcode.Value()) {
             case OpCode::Id::END:
+                if constexpr (Trace) {
+                    if (program_counter < MAX_PROGRAM_CODE_LENGTH - 1) {
+                        trace->end_pc = program_counter;
+                    }
+                }
                 should_stop = true;
                 break;
 
@@ -740,6 +770,9 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             }
 
             default:
+                if constexpr (Trace) {
+                    return;
+                }
                 LOG_ERROR(HW_GPU, "Unhandled instruction: 0x{:02x} ({}): 0x{:08x}",
                           (int)instr.opcode.Value().EffectiveOpCode(),
                           instr.opcode.Value().GetInfo().name, instr.hex);
