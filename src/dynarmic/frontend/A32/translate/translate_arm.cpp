@@ -38,7 +38,9 @@ IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, c
         if (const auto arm_instruction = tcb->MemoryReadCode(arm_pc)) {
             visitor.current_instruction_size = 4;
 
-            tcb->PreCodeTranslationHook(false, arm_pc, visitor.ir);
+            visitor.strict_align_hook = [&] {
+                tcb->PreCodeTranslationHook(false, arm_pc, visitor.ir);
+            };
             ticks_for_instruction = tcb->GetTicksForCode(false, arm_pc, *arm_instruction);
 
             if (const auto vfp_decoder = DecodeVFP<TranslatorVisitor>(*arm_instruction)) {

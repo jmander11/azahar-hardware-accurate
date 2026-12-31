@@ -12,7 +12,12 @@
 namespace Dynarmic::A32 {
 
 bool TranslatorVisitor::ArmConditionPassed(Cond cond) {
-    return IsConditionPassed(*this, cond);
+    const bool passed = IsConditionPassed(*this, cond);
+    if (passed && strict_align_hook) {
+        auto hook = std::move(strict_align_hook);
+        hook();
+    }
+    return passed;
 }
 
 bool TranslatorVisitor::ThumbConditionPassed() {

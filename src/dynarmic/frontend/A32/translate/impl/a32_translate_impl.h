@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <mcl/assert.hpp>
 #include <mcl/bit/bit_field.hpp>
 #include <mcl/bit/rotate.hpp>
@@ -21,6 +23,7 @@ namespace Dynarmic::A32 {
 enum class Exception;
 
 struct TranslatorVisitor final {
+    std::function<void()> strict_align_hook;
     using instruction_return_type = bool;
 
     explicit TranslatorVisitor(IR::Block& block, LocationDescriptor descriptor, const TranslationOptions& options)
