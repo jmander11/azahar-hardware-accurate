@@ -2,6 +2,8 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/alignment.h"
+#include "common/strict_diagnostics.h"
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -1075,8 +1077,49 @@ void PicaCore::DrawImmediate() {
     }
 }
 
+// Match the byte layout used by VertexLoader, including natural alignment and
+// the explicit padding selectors documented for GPUREG_ATTRIBBUFFERi_CONFIG1.
+static void WarnAboutAttributeStrides(const PipelineRegs& pipeline, PAddr packet_addr,
+                                      bool is_indexed) {
+    const auto& attributes = pipeline.vertex_attributes;
+    for (u32 i = 0; i < 12; ++i) {
+        const auto& loader = attributes.attribute_loaders[i];
+        const u32 count = loader.component_count;
+        // Empty slots do not fetch. A count above 12 cannot be decoded from
+        // these registers; don't infer a stride from a partial description.
+        if (count == 0 || count > 12) {
+            continue;
+        }
+        u32 described_bytes = 0;
+        for (u32 c = 0; c < count; ++c) {
+            const u32 selector = loader.GetComponent(c);
+            if (selector < 12) {
+                described_bytes =
+                    Common::AlignUp(described_bytes, attributes.GetElementSizeInBytes(selector));
+                described_bytes += attributes.GetStride(selector);
+            } else {
+                described_bytes = Common::AlignUp(described_bytes, 4) + (selector - 11) * 4;
+            }
+        }
+        if (described_bytes != loader.byte_count.Value()) {
+            LOG_WARNING(HW_GPU,
+                        "STRICT_PICA_ATTR_STRIDE command_pa={:#010x} loader_pa={:#010x} loader={} "
+                        "described={} stride={} components={} indexed={}",
+                        packet_addr, attributes.GetPhysicalBaseAddress() + loader.data_offset, i,
+                        described_bytes, loader.byte_count.Value(), count, is_indexed);
+        }
+    }
+}
+
 void PicaCore::DrawArrays(bool is_indexed) {
     MICROPROFILE_SCOPE(GPU_Drawing);
+
+    static const bool strict_attr_stride =
+        Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_ATTR_STRIDE");
+    if (strict_attr_stride && regs.internal.pipeline.num_vertices != 0) {
+        WarnAboutAttributeStrides(regs.internal.pipeline, cmd_list.addr + 4 * cmd_list.current_index,
+                                  is_indexed);
+    }
 
     // Track vertex in the debug recorder.
     if (debug_context) {
