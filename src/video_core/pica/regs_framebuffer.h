@@ -205,7 +205,8 @@ struct FramebufferRegs {
     }
 
     struct FramebufferConfig {
-        INSERT_PADDING_WORDS(0x3);
+        INSERT_PADDING_WORDS(0x2);
+        BitField<0, 4, u32> allow_color_read;
 
         union {
             BitField<0, 4, u32> allow_color_write; // 0 = disable, else enable

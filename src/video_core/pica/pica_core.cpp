@@ -1101,7 +1101,24 @@ static void CheckTextureBindings(const TexturingRegs& regs, PAddr cursor) {
     }
 }
 
+static const bool strict_fb_read = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_FB_READ");
+
+static void CheckFramebufferRead(const FramebufferRegs& regs, PAddr cursor) {
+    const auto& fb = regs.framebuffer;
+    const auto& om = regs.output_merger;
+    // Even COPY with blending off can need the existing color tile on hardware.
+    if (!fb.allow_color_read && fb.allow_color_write && (om.depth_color_mask & 0xf00) &&
+        !om.alphablend_enable && om.logic_op == FramebufferRegs::LogicOp::Copy) {
+        LOG_WARNING(HW_GPU, "STRICT_PICA_FB_READ COPY with color read off fb_pa={:#010x} "
+                            "cmd_cursor={:#010x}",
+                    fb.GetColorBufferPhysicalAddress(), cursor);
+    }
+}
+
 void PicaCore::DrawImmediate() {
+    if (strict_fb_read) [[unlikely]] {
+        CheckFramebufferRead(regs.internal.framebuffer, cmd_list.addr + 4 * cmd_list.current_index);
+    }
     if (strict_tex_binding) [[unlikely]] {
         CheckTextureBindings(regs.internal.texturing, cmd_list.addr + 4 * cmd_list.current_index);
     }
@@ -1190,6 +1207,9 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                   is_indexed);
     }
 
+    if (strict_fb_read && regs.internal.pipeline.num_vertices != 0) [[unlikely]] {
+        CheckFramebufferRead(regs.internal.framebuffer, cmd_list.addr + 4 * cmd_list.current_index);
+    }
     if (strict_tex_binding && regs.internal.pipeline.num_vertices != 0) [[unlikely]] {
         CheckTextureBindings(regs.internal.texturing, cmd_list.addr + 4 * cmd_list.current_index);
     }
