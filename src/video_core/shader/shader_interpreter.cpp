@@ -44,9 +44,10 @@ struct LoopStackElement {
     u8 previous_aL;
 };
 
-template <bool Debug>
+template <bool Debug, bool Trace = false>
 static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
-                           DebugData<Debug>& debug_data, unsigned entry_point) {
+                           DebugData<Debug>& debug_data, unsigned entry_point,
+                           VertexTrace* trace = nullptr) {
     boost::circular_buffer<IfStackElement> if_stack(8);
     boost::circular_buffer<CallStackElement> call_stack(4);
     boost::circular_buffer<LoopStackElement> loop_stack(4);
@@ -113,6 +114,7 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
 
     u32 iteration = 0;
     bool should_stop = false;
+    bool previous_mova = false;
     while (!should_stop) {
         bool is_break = false;
         const u32 old_program_counter = program_counter;
@@ -130,6 +132,19 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             instr.hex = program_code[program_counter];
         } else {
             instr.opcode.Assign(OpCode::Id::END);
+        }
+
+        if constexpr (Trace) {
+            const auto opcode = instr.opcode.Value().EffectiveOpCode();
+            // Do not let a diagnostic run loop forever or execute geometry operations.
+            if (iteration >= 32768 || opcode == OpCode::Id::EMIT || opcode == OpCode::Id::SETEMIT) {
+                return;
+            }
+            const bool mova = opcode == OpCode::Id::MOVA;
+            if (mova && previous_mova && !trace->consecutive_mova) {
+                trace->consecutive_mova = program_counter;
+            }
+            previous_mova = mova;
         }
 
         const SwizzlePattern swizzle = {swizzle_data[instr.common.operand_desc_id]};
@@ -779,6 +794,15 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
             }
         }
     }
+}
+
+VertexTrace TraceVertex(const ShaderSetup& setup, const ShaderUnit& vertex) {
+    auto copy = vertex;
+    copy.emitter_ptr = nullptr;
+    DebugData<false> debug;
+    VertexTrace trace;
+    RunInterpreter<false, true>(setup, copy, debug, setup.entry_point, &trace);
+    return trace;
 }
 
 void InterpreterEngine::SetupBatch(ShaderSetup& setup, unsigned int entry_point) {

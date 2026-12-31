@@ -18,6 +18,7 @@
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
+#include "video_core/shader/shader_interpreter.h"
 
 namespace Pica {
 
@@ -1157,6 +1158,16 @@ static void CheckFramebufferRead(const FramebufferRegs& regs, PAddr cursor) {
     }
 }
 
+static const bool strict_mova = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_MOVA");
+
+static void CheckVertexProgram(const ShaderSetup& setup, const ShaderUnit& unit, PAddr cursor) {
+    const auto trace = Shader::TraceVertex(setup, unit);
+    if (trace.consecutive_mova) {
+        LOG_WARNING(HW_GPU, "STRICT_PICA_MOVA consecutive MOVA vs_pc={} cmd_cursor={:#010x}",
+                    *trace.consecutive_mova, cursor);
+    }
+}
+
 void PicaCore::DrawImmediate() {
     if (strict_fb_read) [[unlikely]] {
         CheckFramebufferRead(regs.internal.framebuffer, cmd_list.addr + 4 * cmd_list.current_index);
@@ -1181,6 +1192,9 @@ void PicaCore::DrawImmediate() {
 
     // Invoke the vertex shader for the vertex.
     shader_unit.LoadInput(regs.internal.vs, immediate.input_vertex);
+    if (strict_mova) [[unlikely]] {
+        CheckVertexProgram(vs_setup, shader_unit, cmd_list.addr + 4 * cmd_list.current_index);
+    }
     shader_engine->Run(vs_setup, shader_unit);
     shader_unit.WriteOutput(regs.internal.vs, output);
 
@@ -1291,7 +1305,8 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                 regs.internal.pipeline.triangle_topology);
 
     // Attempt to use hardware vertex shaders if possible.
-    if (accelerate_draw && !strict_finite && rasterizer->AccelerateDrawBatch(is_indexed)) {
+    if (accelerate_draw && !strict_finite && !strict_mova &&
+        rasterizer->AccelerateDrawBatch(is_indexed)) {
         return;
     }
 
@@ -1372,7 +1387,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
         if (!vertex_cache_hit) {
             // Initialize data for the current vertex
             AttributeBuffer input;
-            if (strict_finite) [[unlikely]] {
+            if (strict_finite || strict_mova) [[unlikely]] {
                 input = {};
             }
             loader.LoadVertex(base_address, index, vertex, input, input_default_attributes);
@@ -1391,6 +1406,9 @@ void PicaCore::LoadVertices(bool is_indexed) {
 
             // Invoke the vertex shader for this vertex.
             shader_unit.LoadInput(regs.internal.vs, input);
+            if (strict_mova) [[unlikely]] {
+                CheckVertexProgram(vs_setup, shader_unit, cmd_list.addr + 4 * cmd_list.current_index);
+            }
             shader_engine->Run(vs_setup, shader_unit);
             shader_unit.WriteOutput(regs.internal.vs, vs_output);
 
