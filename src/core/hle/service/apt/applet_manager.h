@@ -314,6 +314,8 @@ public:
 
     ResultVal<Notification> InquireNotification(AppletId app_id);
     Result SendNotification(Notification notification);
+    bool ReplyScriptedSleepQuery(AppletId app_id, SleepQueryReply reply);
+    bool CompleteScriptedSleepEntry(AppletId app_id);
 
     Result PrepareToStartLibraryApplet(AppletId applet_id);
     Result PreloadLibraryApplet(AppletId applet_id);
@@ -531,6 +533,10 @@ private:
     Core::TimingEventType* hle_applet_update_event;
 
     Core::TimingEventType* button_update_event;
+    struct LifecycleScript;
+    std::unique_ptr<LifecycleScript> lifecycle_script;
+    void RunLifecycleAction(std::uintptr_t action);
+    bool SendLifecycleNotification(Notification notification);
     std::atomic<bool> is_device_reload_pending{true};
     std::unique_ptr<Input::ButtonDevice> home_button;
     std::unique_ptr<Input::ButtonDevice> power_button;

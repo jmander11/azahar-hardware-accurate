@@ -59,6 +59,10 @@ public:
     public:
         Interface(std::shared_ptr<Module> ptm, const char* name, u32 max_session);
 
+        void SetScriptedShellState(bool open) {
+            ptm->shell_open = open;
+        }
+
     protected:
         /**
          * It is unknown if GetAdapterState is the same as GetBatteryChargeState,

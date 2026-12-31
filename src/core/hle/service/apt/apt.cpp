@@ -1004,8 +1004,10 @@ void Module::APTInterface::ReplySleepQuery(Kernel::HLERequestContext& ctx) {
     const auto from_app_id = rp.PopEnum<AppletId>();
     const auto reply_value = rp.PopEnum<SleepQueryReply>();
 
-    LOG_WARNING(Service_APT, "(STUBBED) called, from_app_id={:08X}, reply_value={:08X}",
-                from_app_id, reply_value);
+    if (!apt->applet_manager->ReplyScriptedSleepQuery(from_app_id, reply_value)) {
+        LOG_WARNING(Service_APT, "(STUBBED) called, from_app_id={:08X}, reply_value={:08X}",
+                    from_app_id, reply_value);
+    }
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);
@@ -1015,7 +1017,9 @@ void Module::APTInterface::ReplySleepNotificationComplete(Kernel::HLERequestCont
     IPC::RequestParser rp(ctx);
     const auto from_app_id = rp.PopEnum<AppletId>();
 
-    LOG_WARNING(Service_APT, "(STUBBED) called, from_app_id={:08X}", from_app_id);
+    if (!apt->applet_manager->CompleteScriptedSleepEntry(from_app_id)) {
+        LOG_WARNING(Service_APT, "(STUBBED) called, from_app_id={:08X}", from_app_id);
+    }
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
     rb.Push(ResultSuccess);

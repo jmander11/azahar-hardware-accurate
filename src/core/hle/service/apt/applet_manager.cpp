@@ -2,6 +2,9 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <charconv>
+#include <cstdlib>
+#include <string_view>
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "common/settings.h"
@@ -19,6 +22,7 @@
 #include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
 #include "core/hle/service/hid/hid.h"
+#include "core/hle/service/ptm/ptm.h"
 #include "video_core/utils.h"
 
 SERVICE_CONSTRUCT_IMPL(Service::APT::AppletManager)
@@ -29,6 +33,38 @@ namespace Service::APT {
 static constexpr u64 button_update_interval_us = 16666;
 /// The interval at which the HLE Applet update callback will be called, 16.6ms.
 static constexpr u64 hle_applet_update_interval_us = 16666;
+
+struct AppletManager::LifecycleScript {
+    enum Action : std::uintptr_t { Close, Open, Home, Count };
+    enum class Phase { Awake, Query, Enter, Asleep };
+
+    std::array<u32, Count> ms{};
+    Core::TimingEventType* event = nullptr;
+    AppletId app_id = AppletId::None;
+    Phase phase = Phase::Awake;
+    bool shell_open = true;
+
+    bool Parse(std::string_view text) {
+        for (std::size_t i = 0; i < ms.size(); ++i) {
+            const auto comma = text.find(',');
+            if ((comma == text.npos) != (i + 1 == ms.size())) {
+                return false;
+            }
+            const auto field = text.substr(0, comma);
+            const auto [end, error] =
+                std::from_chars(field.data(), field.data() + field.size(), ms[i]);
+            if (error != std::errc{} || end != field.data() + field.size()) {
+                return false;
+            }
+            if (comma != text.npos) {
+                text.remove_prefix(comma + 1);
+            }
+        }
+        return (ms[Close] == 0) == (ms[Open] == 0) &&
+               (ms[Close] == 0 || ms[Close] < ms[Open]) &&
+               (ms[Home] == 0 || ms[Home] > ms[Open]) && (ms[Open] || ms[Home]);
+    }
+};
 
 struct AppletTitleData {
     // There are two possible applet ids for each applet.
@@ -451,6 +487,17 @@ Result AppletManager::Enable(AppletAttributes attributes) {
     LOG_DEBUG(Service_APT, "Registering applet with attributes {:08X}.", attributes.raw);
     auto slot_data = GetAppletSlot(slot);
     slot_data->registered = true;
+
+    if (lifecycle_script && slot == AppletSlot::Application &&
+        lifecycle_script->app_id == AppletId::None) {
+        lifecycle_script->app_id = slot_data->applet_id;
+        for (std::size_t action = 0; action < lifecycle_script->ms.size(); ++action) {
+            if (const auto ms = lifecycle_script->ms[action]) {
+                system.CoreTiming().ScheduleEvent(usToCycles(u64{ms} * 1000),
+                                                  lifecycle_script->event, action);
+            }
+        }
+    }
 
     if (slot_data->applet_id != AppletId::None &&
         slot_data->attributes.applet_pos == AppletPos::System &&
@@ -1770,6 +1817,88 @@ void AppletManager::ButtonUpdateEvent(std::uintptr_t user_data, s64 cycles_late)
                                       button_update_event);
 }
 
+bool AppletManager::SendLifecycleNotification(Notification notification) {
+    const auto id = lifecycle_script->app_id;
+    const auto slot = GetAppletSlotFromId(id);
+    if (slot != AppletSlot::Error) {
+        auto* target = GetAppletSlot(slot);
+        if (target->registered && target->notification == Notification::None) {
+            target->notification = notification;
+            target->notification_event->Signal();
+            LOG_INFO(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: notification={} applet=0x{:X}",
+                     static_cast<u32>(notification), static_cast<u32>(id));
+            return true;
+        }
+    }
+    LOG_WARNING(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: cannot deliver notification={} applet=0x{:X}",
+                static_cast<u32>(notification), static_cast<u32>(id));
+    return false;
+}
+
+void AppletManager::RunLifecycleAction(std::uintptr_t action) {
+    using Script = LifecycleScript;
+    auto& script = *lifecycle_script;
+    LOG_INFO(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: action={} applet=0x{:X}",
+             action == Script::Close ? "lid-close" : action == Script::Open ? "lid-open" : "HOME",
+             static_cast<u32>(script.app_id));
+    if (action == Script::Home) {
+        if (script.phase != Script::Phase::Awake || GetAppletSlotFromId(script.app_id) != active_slot) {
+            LOG_WARNING(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: HOME skipped; application not awake and active");
+        } else {
+            SendLifecycleNotification(Notification::HomeButtonSingle);
+        }
+        return;
+    }
+
+    script.shell_open = action == Script::Open;
+    if (auto ptm = system.ServiceManager().GetService<PTM::Module::Interface>("ptm:u")) {
+        ptm->SetScriptedShellState(script.shell_open);
+    }
+    if (!script.shell_open && SendLifecycleNotification(Notification::SleepQuery)) {
+        script.phase = Script::Phase::Query;
+    } else if (script.shell_open && script.phase == Script::Phase::Asleep) {
+        script.phase = Script::Phase::Awake;
+        SendLifecycleNotification(Notification::SleepAwake);
+    }
+    // If the application is still replying or running its sleep hooks, don't overwrite
+    // the pending notification or deliver wakeup before sleep completion.
+}
+
+bool AppletManager::ReplyScriptedSleepQuery(AppletId app_id, SleepQueryReply reply) {
+    using Phase = LifecycleScript::Phase;
+    if (!lifecycle_script || lifecycle_script->phase != Phase::Query ||
+        lifecycle_script->app_id != app_id) {
+        return false;
+    }
+    auto& script = *lifecycle_script;
+    LOG_INFO(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: ReplySleepQuery (0x003E) reply={} applet=0x{:X}",
+             static_cast<u32>(reply), static_cast<u32>(app_id));
+    if (!script.shell_open && reply == SleepQueryReply::Accept &&
+        SendLifecycleNotification(Notification::SleepAccepted)) {
+        script.phase = Phase::Enter;
+    } else {
+        script.phase = Phase::Awake;
+        SendLifecycleNotification(Notification::SleepCancelledByOpen);
+    }
+    return true;
+}
+
+bool AppletManager::CompleteScriptedSleepEntry(AppletId app_id) {
+    using Phase = LifecycleScript::Phase;
+    if (!lifecycle_script || lifecycle_script->phase != Phase::Enter ||
+        lifecycle_script->app_id != app_id) {
+        return false;
+    }
+    auto& script = *lifecycle_script;
+    LOG_INFO(Service_APT, "AZAHAR_STRICT_APT_SCRIPT: ReplySleepNotificationComplete (0x003F) applet=0x{:X}",
+             static_cast<u32>(app_id));
+    script.phase = script.shell_open ? Phase::Awake : Phase::Asleep;
+    if (script.shell_open) {
+        SendLifecycleNotification(Notification::SleepAwake);
+    }
+    return true;
+}
+
 AppletManager::AppletManager(Core::System& system) : system(system) {
     lock = system.Kernel().CreateMutex(false, "APT_U:Lock");
     for (std::size_t slot = 0; slot < applet_slots.size(); ++slot) {
@@ -1793,11 +1922,27 @@ AppletManager::AppletManager(Core::System& system) : system(system) {
             ButtonUpdateEvent(user_data, cycles_late);
         });
     system.CoreTiming().ScheduleEvent(usToCycles(button_update_interval_us), button_update_event);
+    if (const auto* setting = std::getenv("AZAHAR_STRICT_APT_SCRIPT")) {
+        auto script = std::make_unique<LifecycleScript>();
+        if (script->Parse(setting)) {
+            script->event = system.CoreTiming().RegisterEvent(
+                "Scripted APT test input", [this](std::uintptr_t action, s64) {
+                    RunLifecycleAction(action);
+                });
+            lifecycle_script = std::move(script);
+        } else {
+            LOG_WARNING(Service_APT,
+                        "AZAHAR_STRICT_APT_SCRIPT: expected close_ms,open_ms,home_ms in order (0 to omit)");
+        }
+    }
 }
 
 AppletManager::~AppletManager() {
     system.CoreTiming().RemoveEvent(hle_applet_update_event);
     system.CoreTiming().RemoveEvent(button_update_event);
+    if (lifecycle_script) {
+        system.CoreTiming().RemoveEvent(lifecycle_script->event);
+    }
 }
 
 void AppletManager::ReloadInputDevices() {
