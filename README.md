@@ -6,12 +6,12 @@ none of the checks changes execution. Development branch: `hardware-accurate`.
 | Environment variable | Effect |
 |---|---|
 | `AZAHAR_STRICT_ALL=1` | Enable the hardware checks below with their normal severity and an SD file budget of 20; does not drop 1024-wide primitives, inject lifecycle input, record coverage, fail performance counters, or escalate cache warnings |
-| `AZAHAR_STRICT_ALIGN=1` | Abort on misaligned LDM/STM, LDRD/STRD, VFP, and word LDREX/STREX/SWP accesses |
+| `AZAHAR_STRICT_ALIGN=1` | Abort on misaligned LDM/STM, LDRD/STRD, VFP, and word LDREX/STREX/SWP accesses. Covers the JIT only, not the interpreter, and checks `LDREXD`/`STREXD` for 4-byte rather than 8-byte alignment |
 | `AZAHAR_STRICT_ALIGN_COVERAGE=FILE` | Also record which such instructions ran (code below 4 MiB) |
 | `AZAHAR_STRICT_WRITE=1` | Abort when the CPU writes the process's own code or read-only data; debugger and loader writes are exempt |
 | `AZAHAR_STRICT_UNMAPPED=1` | Stop on CPU reads, writes or execution on unmapped pages; diagnose invalid HLE buffer accesses without claiming a CPU fault. MMIO pages a title maps through its exheader are not emulated and also stop |
 | `AZAHAR_STRICT_PICA_ATTR_STRIDE=1` | Warn when vertex loader components (including alignment/padding) do not describe the stride |
-| `AZAHAR_STRICT_PICA_CMDLIST=1` | Stop on invalid command segment shape/packet bounds; warn on an 8-byte but not 16-byte-aligned base or missing effective FINALIZE |
+| `AZAHAR_STRICT_PICA_CMDLIST=1` | Stop on invalid command segment shape/packet bounds; warn on an 8-byte but not 16-byte-aligned base or missing effective FINALIZE. A list in memory the GPU cannot see is rejected earlier and not reported here |
 | `AZAHAR_STRICT_PICA_L4_VRAM=1` | Warn on an L4 texture in VRAM on unit 1 |
 | `AZAHAR_STRICT_PICA_TEX_BINDING=1` | Warn on an enabled draw texture with a zero address |
 | `AZAHAR_STRICT_PICA_FB_READ=1` | Warn on a color-writing, unblended COPY draw with color reads disabled |
