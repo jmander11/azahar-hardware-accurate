@@ -13,6 +13,8 @@
 #include "video_core/renderer_opengl/gl_rasterizer.h"
 #include "video_core/renderer_opengl/pica_to_gl.h"
 #include "video_core/renderer_opengl/renderer_opengl.h"
+#include "video_core/renderer_opengl/pixel_trace.h"
+#include <optional>
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/texture/texture_decode.h"
 
@@ -650,6 +652,26 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
     // Sync the uniform data
     UploadUniforms(accelerate);
 
+    std::optional<PixelTrace::Draw> pixel_trace;
+    if (PixelTrace::capture.Active()) {
+        const auto& fb = regs.framebuffer.framebuffer;
+        const auto& b = state.blend;
+        const auto& m = state.color_mask;
+        pixel_trace.emplace(PixelTrace::Draw{
+            framebuffer->Handle(), fb.GetColorBufferPhysicalAddress(),
+            fb.GetDepthBufferPhysicalAddress(),
+            accelerate ? static_cast<unsigned>(regs.pipeline.num_vertices)
+                       : static_cast<unsigned>(vertex_batch.size()),
+            static_cast<unsigned>(regs.pipeline.triangle_topology.Value()), state.depth.test_func,
+            static_cast<bool>(framebuffer->color_id), static_cast<bool>(framebuffer->depth_id),
+            is_indexed, accelerate, state.depth.test_enabled, state.depth.write_mask != GL_FALSE,
+            b.enabled, b.rgb_equation, b.a_equation, b.src_rgb_func, b.dst_rgb_func, b.src_a_func,
+            b.dst_a_func, static_cast<unsigned>(m.red_enabled | (m.green_enabled << 1) |
+                                               (m.blue_enabled << 2) | (m.alpha_enabled << 3))});
+        pixel_trace->Begin(fb.GetWidth(), fb.GetHeight(), shadow_rendering, draw_rect.left,
+                        draw_rect.bottom, draw_rect.right, draw_rect.top);
+    }
+
     // Draw the vertex batch once for every wrap of the viewport
     bool succeeded = true;
     for (const auto& [viewport, rect] : fb_helper.Placements()) {
@@ -712,6 +734,8 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    if (pixel_trace)
+        pixel_trace->End(succeeded);
     vertex_batch.clear();
 
     if (color_storage) {
