@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
@@ -501,6 +504,32 @@ void GPU::ApplyPerProgramSettings(u64 program_ID) {
     impl->rasterizer->SetAccurateColorTruncation(accurate_color_truncation);
 }
 
+
+// Host-local capture, including finalized citro3d packets. Fail closed
+// on I/O errors; silent incomplete captures are not valid smoke receipts.
+static std::FILE* CommandCaptureManifest() {
+    static const char* dir = std::getenv("AZAHAR_COMMAND_CAPTURE");
+    if (!dir) return nullptr;
+    static std::FILE* out = [=]() {
+        std::string path = std::string(dir) + "/capture.jsonl";
+        auto* f = std::fopen(path.c_str(), "w");
+        if (!f) std::abort();
+        return f;
+    }();
+    return out;
+}
+static void CaptureCommands(u32 address, u32 size, const u8* data) {
+    auto* manifest = CommandCaptureManifest();
+    if (!manifest) return;
+    static unsigned sequence = 0;
+    char name[64]; std::snprintf(name, sizeof(name), "commands-%08u.bin", sequence++);
+    std::string path = std::string(std::getenv("AZAHAR_COMMAND_CAPTURE")) + "/" + name;
+    auto* out = std::fopen(path.c_str(), "wb");
+    if (!out || !data || std::fwrite(data, 1, size, out) != size) std::abort();
+    if (std::fclose(out)) std::abort();
+    if (std::fprintf(manifest, "{\"kind\":\"commands\",\"file\":\"%s\",\"address\":%u}\n", name, address) < 0 || std::fflush(manifest)) std::abort();
+}
+
 void GPU::SubmitCmdList(u32 index) {
     // Check if a command list was triggered.
     auto& config = impl->pica.regs.internal.pipeline.command_buffer;
@@ -524,6 +553,7 @@ void GPU::SubmitCmdList(u32 index) {
         return;
     }
 
+    CaptureCommands(addr, size, head);
     impl->pica.ProcessCmdList(addr, size);
     config.trigger[index] = 0;
 }
@@ -570,6 +600,19 @@ void GPU::MemoryTransfer() {
     }
 
     MICROPROFILE_SCOPE(GPU_DisplayTransfer);
+    if (auto* manifest = CommandCaptureManifest()) {
+        if (std::fprintf(manifest,
+            "{\"kind\":\"transfer\",\"src\":%u,\"dst\":%u,\"flags\":%u,"
+            "\"input\":[%u,%u],\"output\":[%u,%u],\"size\":%u,"
+            "\"input_width\":%u,\"input_gap\":%u,\"output_width\":%u,\"output_gap\":%u}\n",
+            config.GetPhysicalInputAddress(), config.GetPhysicalOutputAddress(), config.flags,
+            config.input_width.Value(), config.input_height.Value(),
+            config.output_width.Value(), config.output_height.Value(),
+            config.texture_copy.size, config.texture_copy.input_width.Value(),
+            config.texture_copy.input_gap.Value(), config.texture_copy.output_width.Value(),
+            config.texture_copy.output_gap.Value()) < 0 || std::fflush(manifest)) std::abort();
+    }
+
 
     // Notify debugger about the display transfer.
     if (impl->debug_context) {
