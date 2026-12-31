@@ -702,6 +702,8 @@ private:
     // This array is only needed to keep track of delayed notifications and simulate the GPU
     // taking some time to finish the work, it doesn't exist on real hardware.
     PendingInterruptArray pending_interrupts;
+    u8 strict_gx_busy{};
+    bool strict_gx_paired_fill{};
 
     PerformanceRecorder perf_recorder;
 

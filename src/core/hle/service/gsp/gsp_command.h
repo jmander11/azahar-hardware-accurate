@@ -79,7 +79,7 @@ struct Command {
         BitField<0, 8, CommandId> id;
         BitField<8, 8, u32> unknown1;
         BitField<16, 8, u32> stop;
-        BitField<24, 8, u32> unknown2;
+        BitField<24, 8, u32> require_idle;
     };
     union {
         DmaCommand dma_request;

@@ -12,6 +12,7 @@
 #include "common/bit_field.h"
 #include "common/hacks/hack_manager.h"
 #include "common/settings.h"
+#include "common/strict_diagnostics.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/ipc_helpers.h"
@@ -26,6 +27,7 @@
 #include "video_core/pica/regs_lcd.h"
 #include "video_core/renderer_base.h"
 #include "video_core/right_eye_disabler.h"
+#include "video_core/strict_transfers.h"
 
 SERIALIZE_EXPORT_IMPL(Service::GSP::SessionData)
 SERIALIZE_EXPORT_IMPL(Service::GSP::GSP_GPU)
@@ -752,7 +754,23 @@ void Service::GSP::GSP_GPU::ProcessPendingInterrupt(size_t pending_interrupt_id)
     ProcessPendingInterruptImpl(interrupt_id, thread_id);
 }
 
+static bool StrictGxQueue() {
+    static const bool enabled = Common::StrictDiagnosticEnabled("AZAHAR_STRICT_GX_QUEUE");
+    return enabled;
+}
+
 void Service::GSP::GSP_GPU::ProcessPendingInterruptImpl(InterruptId interrupt_id, u32 thread_id) {
+    if (StrictGxQueue() && strict_gx_busy) [[unlikely]] {
+        using namespace VideoCore::StrictTransfers;
+        const u8 irq = interrupt_id == InterruptId::PPF    ? PPF
+                       : interrupt_id == InterruptId::PSC0 ? PSC0
+                       : interrupt_id == InterruptId::PSC1 ? PSC1
+                                                          : 0;
+        strict_gx_busy = CompletedMask(strict_gx_busy, strict_gx_paired_fill, irq);
+        if (irq == PSC0) {
+            strict_gx_paired_fill = false;
+        }
+    }
     SessionData* session_data = FindRegisteredThreadData(thread_id);
     if (!session_data) {
         return;
@@ -878,17 +896,29 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
     auto& gpu = system.GPU();
 
     bool requires_delay = false;
-
+    const bool strict = StrictGxQueue();
+    if (strict && !(command_buffer->should_stop.Value() & 1)) {
+        command_buffer->status.Assign(command_buffer->status.Value() &
+                                      ~CommandBuffer::STATUS_STOPPED);
+    }
     while (command_buffer->number_commands) {
-        if (command_buffer->should_stop) {
-            command_buffer->status.Assign(CommandBuffer::STATUS_STOPPED);
+        if (strict ? (command_buffer->should_stop.Value() & 1) : command_buffer->should_stop.Value()) {
+            const u32 status = strict ? command_buffer->status.Value() : 0;
+            command_buffer->status.Assign(status | CommandBuffer::STATUS_STOPPED);
             break;
         }
-        if (command_buffer->status == CommandBuffer::STATUS_STOPPED) {
+        if (!strict && command_buffer->status == CommandBuffer::STATUS_STOPPED) {
             break;
         }
-
-        Command command = command_buffer->commands[command_buffer->index];
+        const u32 slot = command_buffer->index;
+        if (strict && slot >= std::size(command_buffer->commands)) {
+            LOG_ERROR(Service_GSP, "STRICT_GX_QUEUE invalid command index={} thread={}", slot,
+                      thread_id_with_rights);
+            command_buffer->status.Assign(command_buffer->status.Value() |
+                                          CommandBuffer::STATUS_CMD_FAILED);
+            break;
+        }
+        Command command = command_buffer->commands[slot];
         if (command.id == CommandId::SubmitCmdList && !requires_delay &&
             Settings::values.delay_game_render_thread_us.GetValue() != 0) {
             requires_delay = true;
@@ -899,6 +929,36 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         command_buffer->index.Assign((command_buffer->index + 1) % 0xF);
 
         gpu.Debugger().GXCommandProcessed(command);
+
+        u8 resource = 0;
+        if (strict) [[unlikely]] {
+            using namespace VideoCore::StrictTransfers;
+            const auto id = command.id.Value();
+            if (id == CommandId::MemoryFill) {
+                resource = FillBusyMask(command.memory_fill.start1 != 0,
+                                        command.memory_fill.start2 != 0);
+            } else if (id == CommandId::DisplayTransfer || id == CommandId::TextureCopy) {
+                resource = PPF;
+            }
+            if (IsBusy(strict_gx_busy, resource, command.require_idle.Value() != 0)) {
+                LOG_WARNING(Service_GSP,
+                            "STRICT_GX_QUEUE busy command={} slot={} busy={:#x} require_idle={}",
+                            static_cast<u32>(id), slot, strict_gx_busy, command.require_idle.Value());
+                // The exact busy result word is not established. Do not invent one.
+                command_buffer->status.Assign(command_buffer->status.Value() |
+                                              CommandBuffer::STATUS_CMD_FAILED);
+                if (command.stop.Value() & 1) {
+                    command_buffer->status.Assign(command_buffer->status.Value() |
+                                                  CommandBuffer::STATUS_STOPPED);
+                    break;
+                }
+                continue;
+            }
+            strict_gx_busy |= resource;
+            if (resource == (PSC0 | PSC1)) {
+                strict_gx_paired_fill = true;
+            }
+        }
 
         // Decode and execute command
         system.perf_stats->BeginGPUProcessing();
@@ -915,11 +975,24 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         // The GSP module stores the error of a failed command and keeps going.
         if (result.IsError()) {
             command_buffer->unk[0] = result.raw;
-            command_buffer->status.Assign(CommandBuffer::STATUS_CMD_FAILED);
+            if (strict) {
+                // Upstream rejected this command before (or, for a paired fill, during)
+                // dispatch. Do not assume an interrupt was scheduled for the rejected work.
+                strict_gx_busy &= ~resource;
+                if (resource == (VideoCore::StrictTransfers::PSC0 | VideoCore::StrictTransfers::PSC1)) {
+                    strict_gx_paired_fill = false;
+                }
+            }
+            const u32 status = strict ? command_buffer->status.Value() : 0;
+            command_buffer->status.Assign(status | CommandBuffer::STATUS_CMD_FAILED);
         }
 
-        if (command.stop) {
-            command_buffer->status.Assign(CommandBuffer::STATUS_STOPPED);
+        if (strict ? (command.stop.Value() & 1) : command.stop.Value()) {
+            const u32 status = strict ? command_buffer->status.Value() : 0;
+            command_buffer->status.Assign(status | CommandBuffer::STATUS_STOPPED);
+            if (strict) {
+                break;
+            }
         }
     }
 
