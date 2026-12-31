@@ -9,6 +9,7 @@
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
 #include "common/strict_diagnostics.h"
+#include "core/strict_cache.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
@@ -181,6 +182,10 @@ Result GPU::Execute(const Service::GSP::Command& command) {
         // TODO(Subv): These memory accesses should not go through the application's memory mapping.
         // They should go through the GSP module's memory mapping.
         const auto process = impl->system.Kernel().GetCurrentProcess();
+        if (Memory::strict_cache_enabled) [[unlikely]] {
+            impl->memory.DiagnoseDma(*process, command.dma_request.source_address,
+                                     command.dma_request.dest_address, command.dma_request.size);
+        }
         impl->memory.CopyBlock(*process, command.dma_request.dest_address,
                                command.dma_request.source_address, command.dma_request.size);
 
@@ -207,7 +212,12 @@ Result GPU::Execute(const Service::GSP::Command& command) {
             std::abort();
         }
 
-        // Write to the command buffer GPU registers.
+        if (Memory::strict_cache_enabled && params.do_flush) [[unlikely]] {
+            const auto process = impl->system.Kernel().GetCurrentProcess();
+            impl->memory.DiagnoseCacheMaintenance(*process, params.address, params.size,
+                                                  Memory::MemorySystem::CacheMaintenance::Flush);
+        }
+
         // The GSP module uses address 0 when the buffer is not in GPU visible memory.
         const PAddr address = VirtualToPhysicalAddress(params.address, params.size).value_or(0);
         cmdbuffer.addr[0].Assign(address >> 3);
@@ -299,8 +309,16 @@ Result GPU::Execute(const Service::GSP::Command& command) {
         break;
     }
     case CommandId::CacheFlush: {
-        // Rasterizer flushing handled elsewhere in CPU read/write and other GPU handlers
-        // Use command.cache_flush.regions to implement this handler
+        if (Memory::strict_cache_enabled) [[unlikely]] {
+            const auto process = impl->system.Kernel().GetCurrentProcess();
+            for (const auto& region : command.cache_flush.regions) {
+                if (region.address && region.size) {
+                    impl->memory.DiagnoseCacheMaintenance(
+                        *process, region.address, region.size,
+                        Memory::MemorySystem::CacheMaintenance::Flush);
+                }
+            }
+        }
         break;
     }
     default:
@@ -582,6 +600,11 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
         return;
     }
 
+    if (Memory::strict_cache_enabled && config.GetEndAddress() > config.GetStartAddress())
+        [[unlikely]] {
+        impl->memory.DiagnoseDeviceWrite(config.GetStartAddress(),
+                                         config.GetEndAddress() - config.GetStartAddress());
+    }
     // Perform memory fill.
     if (right_eye_disabler->ShouldAllowFill(config.GetStartAddress(), config.GetEndAddress()) &&
         !impl->rasterizer->AccelerateFill(config)) {
@@ -607,6 +630,61 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
     // This was confirmed to happen on hardware even if "address_start" is zero.
     config.trigger.Assign(0);
     config.finished.Assign(1);
+}
+
+static void DiagnoseTextureCopyCache(Memory::MemorySystem& memory,
+                                     const Pica::DisplayTransferConfig& config) {
+    const auto& copy = config.texture_copy;
+    const u32 size = copy.size & ~15u;
+    const auto visit = [&](u32 address, u32 width, u32 gap, bool output) {
+        width = gap ? width * 16 : size;
+        for (u32 left = size; width && left && address >= Memory::FCRAM_PADDR &&
+                              address - Memory::FCRAM_PADDR < Memory::FCRAM_N3DS_SIZE;) {
+            const u32 n = std::min(left, width);
+            if (output) {
+                memory.DiagnoseDeviceWrite(address, n);
+            } else {
+                memory.DiagnoseDeviceRead(address, n, "texture copy", 4);
+            }
+            left -= n;
+            address += n + gap * 16;
+        }
+    };
+    if ((copy.input_gap && !copy.input_width) || (copy.output_gap && !copy.output_width)) {
+        return;
+    }
+    visit(config.GetPhysicalInputAddress(), copy.input_width, copy.input_gap, false);
+    visit(config.GetPhysicalOutputAddress(), copy.output_width, copy.output_gap, true);
+}
+
+static void DiagnoseDisplayTransferCache(Memory::MemorySystem& memory,
+                                         const Pica::DisplayTransferConfig& config) {
+    if (config.scaling > config.ScaleXY || config.input_format > Pica::PixelFormat::RGBA4 ||
+        config.output_format > Pica::PixelFormat::RGBA4 ||
+        !config.input_width || !config.input_height || !config.output_width ||
+        !config.output_height || (config.input_linear && config.scaling != config.NoScale)) {
+        return;
+    }
+    const u32 hscale = config.scaling != config.NoScale;
+    const u32 vscale = config.scaling == config.ScaleXY;
+    const u32 in_bpp = BytesPerPixel(config.input_format);
+    const u32 out_bpp = BytesPerPixel(config.output_format);
+    const u64 in_size = u64{config.input_width.Value()} * config.input_height * in_bpp;
+    const u64 out_size = u64{config.output_width >> hscale} * (config.output_height >> vscale) *
+                         out_bpp;
+    u64 out = config.GetPhysicalOutputAddress();
+    if (config.flip_vertically && config.crop_input_lines &&
+        config.input_width >= config.output_width) {
+        out += u64{config.input_width - config.output_width} * (config.output_height - 1) *
+               out_bpp;
+    }
+    memory.DiagnoseDeviceRead(config.GetPhysicalInputAddress(),
+                               static_cast<u32>(std::min<u64>(in_size, Memory::FCRAM_N3DS_SIZE)),
+                               "display transfer", 3);
+    if (out <= std::numeric_limits<PAddr>::max()) {
+        memory.DiagnoseDeviceWrite(static_cast<PAddr>(out),
+                                    static_cast<u32>(std::min<u64>(out_size, Memory::FCRAM_N3DS_SIZE)));
+    }
 }
 
 void GPU::MemoryTransfer() {
@@ -640,6 +718,9 @@ void GPU::MemoryTransfer() {
     // Perform memory transfer
     if (config.is_texture_copy) {
         right_eye_disabler->OnTextureCopy(config.GetPhysicalInputAddress());
+        if (Memory::strict_cache_enabled) [[unlikely]] {
+            DiagnoseTextureCopyCache(impl->memory, config);
+        }
         if (!impl->rasterizer->AccelerateTextureCopy(config)) {
             impl->sw_blitter->TextureCopy(config);
         }
@@ -648,6 +729,9 @@ void GPU::MemoryTransfer() {
             config.texture_copy.size);
     } else {
         right_eye_disabler->OnDisplayTransfer(config);
+        if (Memory::strict_cache_enabled) [[unlikely]] {
+            DiagnoseDisplayTransferCache(impl->memory, config);
+        }
         if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
             impl->sw_blitter->DisplayTransfer(config);
         }

@@ -492,11 +492,12 @@ static bool IsValidCacheRange(VAddr address, u32 size, bool allow_vram) {
            (allow_vram && address >= Memory::VRAM_VADDR && address <= Memory::VRAM_VADDR_END);
 }
 
-void GSP_GPU::DoCacheOperation(Kernel::HLERequestContext& ctx, bool allow_vram) {
+void GSP_GPU::DoCacheOperation(Kernel::HLERequestContext& ctx, u16 command) {
+    const bool allow_vram = command == 9;
     IPC::RequestParser rp(ctx);
     const u32 address = rp.Pop<u32>();
     const u32 size = rp.Pop<u32>();
-    [[maybe_unused]] auto process = rp.PopObject<Kernel::Process>();
+    const auto process = rp.PopObject<Kernel::Process>();
 
     // The CPU cache is not emulated, only the address check.
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 0);
@@ -506,15 +507,20 @@ void GSP_GPU::DoCacheOperation(Kernel::HLERequestContext& ctx, bool allow_vram) 
         rb.Push(ResultInvalidBuffer);
         return;
     }
+    if (process) {
+        using Op = Memory::MemorySystem::CacheMaintenance;
+        const auto op = allow_vram ? Op::Invalidate : command == 8 ? Op::Flush : Op::Clean;
+        system.Memory().DiagnoseCacheMaintenance(*process, address, size, op);
+    }
     rb.Push(ResultSuccess);
 }
 
 void GSP_GPU::FlushDataCache(Kernel::HLERequestContext& ctx) {
-    DoCacheOperation(ctx, false);
+    DoCacheOperation(ctx, 8);
 }
 
 void GSP_GPU::InvalidateDataCache(Kernel::HLERequestContext& ctx) {
-    DoCacheOperation(ctx, true);
+    DoCacheOperation(ctx, 9);
 }
 
 void GSP_GPU::RegisterInterruptEvents(Kernel::HLERequestContext& ctx) {
@@ -522,7 +528,7 @@ void GSP_GPU::RegisterInterruptEvents(Kernel::HLERequestContext& ctx) {
 }
 
 void GSP_GPU::StoreDataCache(Kernel::HLERequestContext& ctx) {
-    DoCacheOperation(ctx, false);
+    DoCacheOperation(ctx, 0x1F);
 }
 
 void GSP_GPU::ResetGpuCore(Kernel::HLERequestContext& ctx) {

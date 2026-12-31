@@ -27,6 +27,7 @@
 #endif
 #include "core/hle/kernel/svc.h"
 #include "core/memory.h"
+#include "core/strict_cache.h"
 #include "core/strict_unmapped.h"
 
 #ifndef SIGILL
@@ -524,7 +525,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     Dynarmic::A32::UserConfig config;
     config.callbacks = cb.get();
     if (current_page_table && !std::getenv("AZAHAR_STRICT_WRITE") &&
-        !Memory::StrictUnmapped::Enabled()) {
+        !Memory::strict_cache_enabled && !Memory::StrictUnmapped::Enabled()) {
         config.page_table = &current_page_table->GetPointerArray();
     }
     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);

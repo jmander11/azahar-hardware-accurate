@@ -12,6 +12,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
+#include "core/strict_cache.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/strict_extent.h"
@@ -19,6 +20,7 @@
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 #include "video_core/shader/shader_interpreter.h"
+#include "video_core/texture/texture_decode.h"
 #include "video_core/texture_trace.h"
 
 namespace Pica {
@@ -316,6 +318,9 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
     const u8* head = memory.GetPhysicalPointer(list);
     if (strict_cmdlist) [[unlikely]] {
         CheckCommandSegment(memory, list, size, head);
+    }
+    if (Memory::strict_cache_enabled) [[unlikely]] {
+        memory.DiagnoseDeviceRead(list, size, "PICA commands", list);
     }
     cmd_list.Reset(list, head, size);
 
@@ -724,6 +729,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         const u8* head = memory.GetPhysicalPointer(addr);
         if (strict_cmdlist) [[unlikely]] {
             CheckCommandSegment(memory, addr, size, head);
+        }
+        if (Memory::strict_cache_enabled) [[unlikely]] {
+            memory.DiagnoseDeviceRead(addr, size, "PICA chained commands", addr);
         }
         cmd_list.Reset(addr, head, size);
         break;
@@ -1230,7 +1238,65 @@ static void CheckVertexProgram(const ShaderSetup& setup, const ShaderUnit& unit,
     }
 }
 
+static void DiagnoseDrawCache(Memory::MemorySystem& memory, const RegsInternal& regs,
+                              PAddr cursor) {
+    const auto textures = regs.texturing.GetTextures();
+    for (u32 unit = 0; unit < textures.size(); ++unit) {
+        const auto& [enabled, config, format] = textures[unit];
+        if (!enabled || !config.width || !config.height || format > TexturingRegs::TextureFormat::ETC1A4) {
+            continue;
+        }
+        const auto levels = config.lod.max_level.Value();
+        u32 size = 0;
+        for (u32 level = 0; level <= levels; ++level) {
+            const u32 w = std::max(8u, config.width >> level);
+            const u32 h = std::max(8u, config.height >> level);
+            size += ((w + 7) / 8) * ((h + 7) / 8) *
+                    static_cast<u32>(Texture::CalculateTileSize(format));
+        }
+        using Type = TexturingRegs::TextureConfig::TextureType;
+        const bool cube = unit == 0 && (config.type == Type::TextureCube || config.type == Type::ShadowCube);
+        for (u32 face = 0; face < (cube ? 6u : 1u); ++face) {
+            const PAddr addr = cube ? regs.texturing.GetCubePhysicalAddress(
+                                          static_cast<TexturingRegs::CubeFace>(face)) :
+                                      config.GetPhysicalAddress();
+            memory.DiagnoseDeviceRead(addr, size, "PICA texture", cursor);
+        }
+    }
+
+    // Declared target envelopes are conservative, especially for clipped or
+    // rejected fragments. Normal VRAM targets are outside the FCRAM tracker.
+    const auto& fb = regs.framebuffer.framebuffer;
+    const auto& om = regs.framebuffer.output_merger;
+    const u32 pixels = fb.GetWidth() * fb.GetHeight();
+    if (fb.color_format <= FramebufferRegs::ColorFormat::RGBA4) {
+        const PAddr addr = fb.GetColorBufferPhysicalAddress();
+        const u32 bytes = pixels * FramebufferRegs::BytesPerColorPixel(fb.color_format);
+        if (fb.allow_color_read) {
+            memory.DiagnoseDeviceRead(addr, bytes, "PICA color target", cursor);
+        }
+        if (fb.allow_color_write && (om.depth_color_mask & 0xf00)) {
+            memory.DiagnoseDeviceWrite(addr, bytes);
+        }
+    }
+    if (fb.depth_format == FramebufferRegs::DepthFormat::D16 ||
+        fb.depth_format == FramebufferRegs::DepthFormat::D24 ||
+        fb.depth_format == FramebufferRegs::DepthFormat::D24S8) {
+        const PAddr addr = fb.GetDepthBufferPhysicalAddress();
+        const u32 bytes = pixels * FramebufferRegs::BytesPerDepthPixel(fb.depth_format);
+        if (om.depth_test_enable || om.stencil_test.enable) {
+            memory.DiagnoseDeviceRead(addr, bytes, "PICA depth target", cursor);
+        }
+        if (fb.allow_depth_stencil_write && (om.depth_write_enable || om.stencil_test.enable)) {
+            memory.DiagnoseDeviceWrite(addr, bytes);
+        }
+    }
+}
+
 void PicaCore::DrawImmediate() {
+    if (Memory::strict_cache_enabled) [[unlikely]] {
+        DiagnoseDrawCache(memory, regs.internal, cmd_list.addr + 4 * cmd_list.current_index);
+    }
     if (strict_fb_read) [[unlikely]] {
         CheckFramebufferRead(regs.internal.framebuffer, cmd_list.addr + 4 * cmd_list.current_index);
     }
@@ -1316,8 +1382,56 @@ static void WarnAboutAttributeStrides(const PipelineRegs& pipeline, PAddr packet
     }
 }
 
+static void DiagnoseVertexCache(Memory::MemorySystem& memory, const PipelineRegs& pipeline,
+                                bool indexed, PAddr cursor) {
+    const auto& attributes = pipeline.vertex_attributes;
+    const PAddr base = attributes.GetPhysicalBaseAddress();
+    const u32 count = pipeline.num_vertices;
+    u32 first = pipeline.vertex_offset;
+    u32 last = first + count - 1;
+    if (indexed) {
+        const PAddr index_pa = base + pipeline.index_array.offset;
+        const u32 width = pipeline.index_array.format ? 2 : 1;
+        const u64 bytes = u64{count} * width;
+        const auto indices = memory.GetPhysicalRef(index_pa);
+        if (bytes > indices.GetSize()) {
+            return;
+        }
+        memory.DiagnoseDeviceRead(index_pa, static_cast<u32>(bytes), "PICA indices", cursor);
+        first = std::numeric_limits<u32>::max();
+        last = 0;
+        const auto data = indices.GetReadBytes<u8>(static_cast<std::size_t>(bytes));
+        for (u32 i = 0; i < count; ++i) {
+            const u32 j = i * width;
+            const u32 id = width == 2 ? data[j] | (u32{data[j + 1]} << 8) : data[j];
+            first = std::min(first, id);
+            last = std::max(last, id);
+        }
+    }
+    for (const auto& loader : attributes.attribute_loaders) {
+        if (!loader.component_count || !loader.byte_count) {
+            continue;
+        }
+        // Include the stride envelope of index holes rather than guessing
+        // whether a PICA burst would fetch the skipped bytes.
+        const u64 start = u64{base} + loader.data_offset + u64{first} * loader.byte_count;
+        const u64 bytes = u64{last - first + 1} * loader.byte_count;
+        if (start <= std::numeric_limits<PAddr>::max()) {
+            memory.DiagnoseDeviceRead(static_cast<PAddr>(start),
+                                      static_cast<u32>(std::min<u64>(bytes, Memory::FCRAM_N3DS_SIZE)),
+                                      "PICA vertex envelope", cursor);
+        }
+    }
+}
+
 void PicaCore::DrawArrays(bool is_indexed) {
     MICROPROFILE_SCOPE(GPU_Drawing);
+
+    if (Memory::strict_cache_enabled && regs.internal.pipeline.num_vertices != 0) [[unlikely]] {
+        const PAddr cursor = cmd_list.addr + 4 * cmd_list.current_index;
+        DiagnoseVertexCache(memory, regs.internal.pipeline, is_indexed, cursor);
+        DiagnoseDrawCache(memory, regs.internal, cursor);
+    }
 
     static const bool strict_attr_stride =
         Common::StrictDiagnosticEnabled("AZAHAR_STRICT_PICA_ATTR_STRIDE");

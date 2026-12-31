@@ -1084,7 +1084,7 @@ Result SVC::ReplyAndReceive(s32* index, VAddr handles_address, s32 handle_count,
     return ResultSuccess;
 }
 
-/// Invalidates the specified cache range (stubbed as we do not emulate cache).
+/// Invalidate a range (diagnostics only; backing data is coherent in HLE).
 Result SVC::InvalidateProcessDataCache(Handle process_handle, VAddr address, u32 size) {
     const std::shared_ptr<Process> process =
         kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
@@ -1092,10 +1092,12 @@ Result SVC::InvalidateProcessDataCache(Handle process_handle, VAddr address, u32
 
     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
 
+    memory.DiagnoseCacheMaintenance(*process, address, size,
+                                    Memory::MemorySystem::CacheMaintenance::Invalidate);
     return ResultSuccess;
 }
 
-/// Stores the specified cache range (stubbed as we do not emulate cache).
+/// Clean a range without invalidating its CPU lines.
 Result SVC::StoreProcessDataCache(Handle process_handle, VAddr address, u32 size) {
     const std::shared_ptr<Process> process =
         kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
@@ -1103,10 +1105,12 @@ Result SVC::StoreProcessDataCache(Handle process_handle, VAddr address, u32 size
 
     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
 
+    memory.DiagnoseCacheMaintenance(*process, address, size,
+                                    Memory::MemorySystem::CacheMaintenance::Clean);
     return ResultSuccess;
 }
 
-/// Flushes the specified cache range (stubbed as we do not emulate cache).
+/// Clean and invalidate a range.
 Result SVC::FlushProcessDataCache(Handle process_handle, VAddr address, u32 size) {
     const std::shared_ptr<Process> process =
         kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
@@ -1114,6 +1118,8 @@ Result SVC::FlushProcessDataCache(Handle process_handle, VAddr address, u32 size
 
     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
 
+    memory.DiagnoseCacheMaintenance(*process, address, size,
+                                    Memory::MemorySystem::CacheMaintenance::Flush);
     return ResultSuccess;
 }
 

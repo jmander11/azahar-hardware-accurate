@@ -28,6 +28,7 @@
 #include "core/hle/kernel/process.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/memory.h"
+#include "core/strict_cache.h"
 #include "core/strict_unmapped.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
@@ -138,6 +139,7 @@ public:
     std::shared_ptr<BackingMem> dsp_mem;
 
     PAddr plugin_fb_address{};
+    std::unique_ptr<CacheLineDiagnostics> cache_diagnostics;
 
     Impl(Core::System& system_);
 
@@ -188,6 +190,57 @@ public:
 
     u32 GetPC() const noexcept {
         return system.GetRunningCore().GetPC();
+    }
+
+    void CacheAccess(PAddr pa, u32 size, CacheDiagnosticOp op, const char* engine, u32 command) {
+        if (pa < FCRAM_PADDR || pa - FCRAM_PADDR >= FCRAM_N3DS_SIZE || size == 0) {
+            return;
+        }
+        if (!cache_diagnostics) {
+            cache_diagnostics = std::make_unique<CacheLineDiagnostics>(FCRAM_N3DS_SIZE);
+        }
+        const auto hits = cache_diagnostics->Access(pa - FCRAM_PADDR, size, op);
+        if (hits.count != 0) {
+            const bool cpu_read = op == CacheDiagnosticOp::CpuRead;
+            LOG_WARNING(HW_Memory,
+                        "STRICT_CACHE {} engine={} pa={:#010x} size={} first_line_pa={:#010x} "
+                        "lines={} context={:#010x} pc={:#010x}",
+                        cpu_read ? "possible stale CPU read" : "possible dirty device source",
+                        engine, pa, size, FCRAM_PADDR + hits.first, hits.count, command, GetPC());
+            if (strict_cache_stop) {
+                std::abort();
+            }
+        }
+    }
+
+    void CacheVirtual(PageTable& table, VAddr addr, u32 length, CacheDiagnosticOp op,
+                      const char* engine) {
+        const u64 end = std::min(u64{addr} + length, u64{1} << 32);
+        const auto base = reinterpret_cast<std::uintptr_t>(fcram.get());
+        for (u64 p = addr; p < end;) {
+            const u32 page_index = static_cast<u32>(p >> CITRA_PAGE_BITS);
+            const u32 offset = static_cast<u32>(p) & CITRA_PAGE_MASK;
+            const u32 size = static_cast<u32>(std::min(end - p, u64{CITRA_PAGE_SIZE - offset}));
+            const u8* ptr = table.pointers[page_index];
+            if (!ptr) {
+                const auto type = table.attributes[page_index];
+                if (type == PageType::RasterizerCachedMemory ||
+                    type == PageType::RasterizerCachedMemoryWatchpoint) {
+                    ptr = GetPointerForRasterizerCache(static_cast<VAddr>(p) - offset).GetPtr();
+                } else if (type == PageType::MemoryWatchpoint) {
+                    const auto found = table.watchpoint_pages_map.find(page_index);
+                    if (found != table.watchpoint_pages_map.end()) {
+                        ptr = found->second.memory.GetPtr();
+                    }
+                }
+            }
+            const auto backing = reinterpret_cast<std::uintptr_t>(ptr);
+            if (backing >= base && backing - base < FCRAM_N3DS_SIZE) {
+                CacheAccess(FCRAM_PADDR + static_cast<u32>(backing - base) + offset, size, op,
+                            engine, static_cast<u32>(p));
+            }
+            p += size;
+        }
     }
 
     template <bool UNSAFE>
@@ -433,6 +486,9 @@ MemorySystem::~MemorySystem() = default;
 template <class Archive>
 void MemorySystem::serialize(Archive& ar, const unsigned int file_version) {
     ar&* impl.get();
+    if constexpr (Archive::is_loading::value) {
+        impl->cache_diagnostics.reset();
+    }
 }
 
 SERIALIZE_IMPL(MemorySystem)
@@ -449,6 +505,30 @@ std::shared_ptr<PageTable> MemorySystem::GetCurrentPageTable() const {
 
 void MemorySystem::RasterizerFlushVirtualRegion(VAddr start, u32 size, FlushMode mode) {
     impl->RasterizerFlushVirtualRegion(start, size, mode);
+}
+
+void MemorySystem::DiagnoseCacheMaintenance(const Kernel::Process& process, VAddr address,
+                                             u32 size, CacheMaintenance operation) {
+    if (strict_cache_enabled) [[unlikely]] {
+        const auto op = operation == CacheMaintenance::Clean ? CacheDiagnosticOp::Clean :
+                        operation == CacheMaintenance::Invalidate ? CacheDiagnosticOp::Invalidate :
+                                                                    CacheDiagnosticOp::Flush;
+        impl->CacheVirtual(*process.vm_manager.page_table, address, size, op, "maintenance");
+    }
+}
+
+void MemorySystem::DiagnoseDeviceRead(PAddr address, u32 size, const char* engine, u32 command) {
+    impl->CacheAccess(address, size, CacheDiagnosticOp::DeviceRead, engine, command);
+}
+
+void MemorySystem::DiagnoseDeviceWrite(PAddr address, u32 size) {
+    impl->CacheAccess(address, size, CacheDiagnosticOp::DeviceWrite, "GPU", 0);
+}
+
+void MemorySystem::DiagnoseDma(const Kernel::Process& process, VAddr source, VAddr dest, u32 size) {
+    auto& table = *process.vm_manager.page_table;
+    impl->CacheVirtual(table, source, size, CacheDiagnosticOp::DeviceRead, "GX DMA");
+    impl->CacheVirtual(table, dest, size, CacheDiagnosticOp::DeviceWrite, "GX DMA");
 }
 
 PAddr& Memory::MemorySystem::Plugin3GXFramebufferAddress() {
@@ -621,6 +701,11 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
     using ReadType = optional_inner_or_type<T>;
 
     constexpr size_t read_size = sizeof(ReadType);
+    if constexpr (!is_optional) {
+        if (strict_cache_enabled) [[unlikely]] {
+            impl->CacheVirtual(*page_table, vaddr, read_size, CacheDiagnosticOp::CpuRead, "CPU");
+        }
+    }
 
     const u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
@@ -718,6 +803,9 @@ template <typename T>
 void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
                          const T data) {
     StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
+    if (strict_cache_enabled) [[unlikely]] {
+        impl->CacheVirtual(*page_table, vaddr, sizeof(T), CacheDiagnosticOp::CpuWrite, "CPU");
+    }
     u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -797,11 +885,18 @@ template <typename T>
 bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
     StrictWriteCheck(*impl->system.Kernel().GetCurrentProcess(), impl->GetPC(), vaddr, sizeof(T));
     u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
+    const auto track = [&](bool success) {
+        if (strict_cache_enabled && success) [[unlikely]] {
+            impl->CacheVirtual(*impl->current_page_table, vaddr, sizeof(T),
+                               CacheDiagnosticOp::CpuWrite, "CPU exclusive");
+        }
+        return success;
+    };
 
     if (page_pointer) {
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(&page_pointer[vaddr & CITRA_PAGE_MASK]);
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return track(Common::AtomicCompareAndSwap(volatile_pointer, data, expected));
     }
 
     PageType type = impl->current_page_table->attributes[vaddr >> CITRA_PAGE_BITS];
@@ -828,13 +923,13 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         }
 #endif
 
-        return ret;
+        return track(ret);
     }
     [[likely]] case PageType::RasterizerCachedMemory: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         const auto volatile_pointer =
             reinterpret_cast<volatile T*>(GetPointerForRasterizerCache(vaddr).GetPtr());
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return track(Common::AtomicCompareAndSwap(volatile_pointer, data, expected));
     }
     case PageType::RasterizerCachedMemoryWatchpoint: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
@@ -847,7 +942,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
         }
 #endif
 
-        return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+        return track(Common::AtomicCompareAndSwap(volatile_pointer, data, expected));
     }
     default:
         UNREACHABLE();

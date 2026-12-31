@@ -666,6 +666,13 @@ public:
     /// Gets a pointer to the memory region beginning at the specified physical address.
     u8* GetPhysicalPointer(PAddr address);
 
+    enum class CacheMaintenance { Clean, Invalidate, Flush };
+    void DiagnoseCacheMaintenance(const Kernel::Process& process, VAddr address, u32 size,
+                                  CacheMaintenance operation);
+    void DiagnoseDeviceRead(PAddr address, u32 size, const char* engine, u32 command);
+    void DiagnoseDeviceWrite(PAddr address, u32 size);
+    void DiagnoseDma(const Kernel::Process& process, VAddr source, VAddr dest, u32 size);
+
     /// Returns a reference to the memory region beginning at the specified physical address
     MemoryRef GetPhysicalRef(PAddr address);
 

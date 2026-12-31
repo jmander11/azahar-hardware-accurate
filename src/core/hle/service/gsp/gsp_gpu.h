@@ -292,7 +292,7 @@ private:
     /// Helper for stubbed commands.
     void Unsupported(Kernel::HLERequestContext& ctx);
 
-    void DoCacheOperation(Kernel::HLERequestContext& ctx, bool allow_vram);
+    void DoCacheOperation(Kernel::HLERequestContext& ctx, u16 command);
 
     void DoResetGpuCore();
 
