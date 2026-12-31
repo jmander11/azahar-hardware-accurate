@@ -6,7 +6,7 @@
 #include <string.h>
 
 static atomic_int step;
-static const u8 dummy_dsp[32];
+static u8 dummy_dsp[0x300]; // DSP1 container with one empty segment
 
 static void expect(int phase, bool shell_open, const char* note) {
     u8 actual = 2;
@@ -35,8 +35,21 @@ static void apt_callback(APT_HookType hook, void* user) {
         expect(3, true, "APT wake");
 }
 
+static void make_dummy_dsp(void) {
+    static const u8 empty_sha256[32] = {
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+        0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55};
+    const u32 size = sizeof(dummy_dsp), offset = sizeof(dummy_dsp);
+    memcpy(dummy_dsp + 0x100, "DSP1", 4);
+    memcpy(dummy_dsp + 0x104, &size, 4);
+    dummy_dsp[0x10E] = 1;
+    memcpy(dummy_dsp + 0x120, &offset, 4);
+    memcpy(dummy_dsp + 0x130, empty_sha256, 32);
+}
+
 int main(void) {
     bool loaded = false;
+    make_dummy_dsp();
     if (R_FAILED(ptmuInit()) || R_FAILED(dspInit()) ||
         R_FAILED(DSP_LoadComponent(dummy_dsp, sizeof(dummy_dsp), 0xff, 0xff, &loaded)) || !loaded) {
         static const char failure[] = "strict-apt FAIL setup";
